@@ -6,17 +6,20 @@ const { constants } = require('node:fs');
 const path = require('node:path');
 const { version, mobileTVAssets } = require('./package.json');
 const { mirror, npm, downloadFromNpm } = require('./npm-download');
+const { releaseTarget, assetKind } = require('./release-target');
 
 async function main() {
   const args = process.argv.slice(2);
   if (args.includes('--help')) {
-    console.log('mobiletv [--portable]\n默认把 Windows 安装包下载到当前目录。使用 --portable 下载便携 ZIP。');
+    console.log('mobiletv [--portable]\n下载当前系统和架构的发行包。Windows 可用 --portable 下载便携 ZIP。');
     return;
   }
   if (args.some(arg => arg !== '--portable')) throw new Error('参数无效。请使用 mobiletv --help 查看用法。');
-  if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('该下载器适用于 Windows x64。');
-  const kind = args.includes('--portable') ? 'portable' : 'setup';
-  const { name, size, sha256: digest } = mobileTVAssets[kind];
+  const target = releaseTarget();
+  const kind = target !== 'win-x64' || args.includes('--portable') ? 'portable' : 'setup';
+  const asset = mobileTVAssets?.[target]?.[kind];
+  if (!asset || assetKind(target, version, asset.name) !== kind) throw new Error('这个版本没有适用于当前系统和架构的发行包。');
+  const { name, size, sha256: digest } = asset;
   const output = path.join(process.cwd(), name);
   const exists = await fs.stat(output).then(() => true, error => {
     if (error.code !== 'ENOENT') throw error;
@@ -32,7 +35,7 @@ async function main() {
       console.log((registry === mirror ? '国内 npm 镜像' : 'npm 官方仓库') + ' · 下载 ' + name);
       try {
         await downloadFromNpm({
-          registry, version, kind, size, digest, destination: partial,
+          registry, version, kind, target, size, digest, destination: partial,
           onProgress: percent => { if (percent % 10 === 0) console.log(percent + '%'); },
         });
       } catch (error) {

@@ -18,7 +18,7 @@
     const busy = ['checking', 'downloading', 'extracting', 'applying'].includes(phase);
     const source = downloadSource === 'mirror' ? '国内 npm 镜像' : downloadSource === 'github' ? 'GitHub' : '';
     const display = {
-      unsupported: ['check', '检查更新', '应用内更新适用于 Windows 发行版。'],
+      unsupported: ['check', '检查更新', '应用内更新适用于桌面发行版。'],
       idle: ['check', '检查更新', ''],
       checking: ['check', '检查中…', '正在连接 GitHub。'],
       current: ['check', '检查更新', '已是最新正式版。'],

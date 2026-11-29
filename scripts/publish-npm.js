@@ -5,6 +5,7 @@ const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { name, version } = require('../package.json');
+const { targets } = require('../desktop/release-target');
 
 const registry = 'https://registry.npmjs.org';
 const folder = path.resolve(__dirname, '../dist/npm', version);
@@ -12,21 +13,29 @@ const stable = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 function publishOrder() {
   const { parts, cli } = JSON.parse(fs.readFileSync(path.join(folder, 'publish-order.json'), 'utf8'));
-  const prefix = name + '-' + version + '-win-x64-';
+  const prefix = name + '-' + version + '-';
   if (!stable.test(version) || !Array.isArray(parts) || cli !== name + '-' + version + '.tgz') {
     throw new Error('The npm publish plan does not match the package version.');
   }
-  const counts = { setup: 0, portable: 0 };
+  const counts = new Map();
+  const archives = [];
   for (const file of parts) {
-    const part = typeof file === 'string' && file.startsWith(prefix) && /^(setup|portable)\.([1-9]\d*)\.tgz$/.exec(file.slice(prefix.length));
-    if (!part || Number(part[2]) !== counts[part[1]] + 1) throw new Error('Invalid part in the npm publish plan: ' + file);
-    counts[part[1]]++;
+    const part = typeof file === 'string' && file.startsWith(prefix) && /^([a-z]+-(?:arm64|x64))-(setup|portable)\.([1-9]\d*)\.tgz$/.exec(file.slice(prefix.length));
+    if (!part || !Object.hasOwn(targets, part[1]) || (part[2] === 'setup' && part[1] !== 'win-x64')) {
+      throw new Error('Invalid part in the npm publish plan: ' + file);
+    }
+    const key = part[1] + '-' + part[2];
+    const expected = (counts.get(key) ?? 0) + 1;
+    if (Number(part[3]) !== expected) throw new Error('Unexpected part number: ' + file);
+    counts.set(key, expected);
+    archives.push({ file, tag: part[1] === 'win-x64' ? 'windows-x64' : part[1] });
   }
-  if (!counts.setup || !counts.portable) throw new Error('The npm publish plan must contain setup and portable parts.');
-  return [...parts, cli].map(file => {
+  if (!counts.has('win-x64-setup') || !counts.has('win-x64-portable')) throw new Error('The npm publish plan must contain Windows setup and portable parts.');
+  archives.push({ file: cli, tag: 'latest' });
+  return archives.map(({ file, tag }) => {
     const archive = path.join(folder, file);
     if (!fs.statSync(archive, { throwIfNoEntry: false })?.isFile()) throw new Error('Missing npm tarball: ' + file);
-    return { file: archive, version: file.slice(name.length + 1, -4), tag: file === cli ? 'latest' : 'windows-x64' };
+    return { file: archive, version: file.slice(name.length + 1, -4), tag };
   });
 }
 

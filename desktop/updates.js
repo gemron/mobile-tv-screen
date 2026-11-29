@@ -9,6 +9,7 @@ const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { promisify } = require('node:util');
 const { downloadFromNpm } = require('./npm-download');
+const { targets, assetKind } = require('./release-target');
 
 const repo = 'gemron/mobile-tv-screen';
 const releasePage = 'https://github.com/' + repo + '/releases';
@@ -85,7 +86,7 @@ function releaseAsset(assets, tag, name, limit) {
   return { name, url, size: asset.size, digest };
 }
 
-async function checkRelease(fetch, currentVersion, kind) {
+async function checkRelease(fetch, currentVersion, kind, target) {
   const signal = AbortSignal.timeout(20000);
   const response = await request(fetch, latestRelease, signal);
   const release = JSON.parse(await readSmall(response, maxMetadata));
@@ -96,9 +97,8 @@ async function checkRelease(fetch, currentVersion, kind) {
   }
   if (!newer(version, currentVersion)) return null;
   const assets = Array.isArray(release.assets) ? release.assets : [];
-  const portableName = new RegExp('^MobileTV-' + version.replaceAll('.', '\\.') + '-win-x64-\\d{8}-\\d{6}\\.zip$');
-  const name = kind === 'installed' ? 'MobileTV-' + version + '-Setup-x64.exe' :
-    assets.map(asset => asset?.name).filter(name => typeof name === 'string' && portableName.test(name)).sort().at(-1);
+  const wanted = kind === 'installed' ? 'setup' : 'portable';
+  const name = assets.map(asset => asset?.name).filter(name => assetKind(target, version, name) === wanted).sort().at(-1);
   return {
     version, notesUrl: releasePage + '/tag/' + tag,
     asset: releaseAsset(assets, tag, name, maxPackage),
@@ -106,7 +106,7 @@ async function checkRelease(fetch, currentVersion, kind) {
   };
 }
 
-async function download(fetch, selected, kind, folder, onProgress) {
+async function download(fetch, selected, kind, target, folder, onProgress) {
   const { asset, sums } = selected;
   const output = path.join(folder, asset.name);
   const partial = output + '.part';
@@ -115,7 +115,7 @@ async function download(fetch, selected, kind, folder, onProgress) {
     let verified = false;
     try {
       await downloadFromNpm({
-        fetch, version: selected.version, kind: kind === 'installed' ? 'setup' : 'portable',
+        fetch, version: selected.version, kind: kind === 'installed' ? 'setup' : 'portable', target,
         size: asset.size, digest: asset.digest, destination: partial,
         onProgress: progress => onProgress(progress, 'mirror'),
       });
@@ -163,26 +163,30 @@ async function download(fetch, selected, kind, folder, onProgress) {
   return { output, digest: expected };
 }
 
-async function extractPortable(zip, folder, version) {
-  const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  // Pass file paths as data, including when the user data directory contains quotes.
-  const command = "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
-    '[System.IO.Compression.ZipFile]::ExtractToDirectory($env:MOBILETV_UPDATE_ZIP, $env:MOBILETV_UPDATE_FOLDER)';
-  await run(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')], {
-    env: { ...process.env, MOBILETV_UPDATE_ZIP: zip, MOBILETV_UPDATE_FOLDER: folder },
-    windowsHide: true, timeout: 180000,
-  });
-  const root = path.join(folder, path.basename(zip, '.zip'));
+async function extractPortable(archive, folder, version, target) {
+  if (target === 'win-x64') {
+    const powershell = path.join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const command = "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; " +
+      '[System.IO.Compression.ZipFile]::ExtractToDirectory($env:MOBILETV_UPDATE_ZIP, $env:MOBILETV_UPDATE_FOLDER)';
+    await run(powershell, ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(command, 'utf16le').toString('base64')], {
+      env: { ...process.env, MOBILETV_UPDATE_ZIP: archive, MOBILETV_UPDATE_FOLDER: folder },
+      windowsHide: true, timeout: 180000,
+    });
+  } else {
+    await run('/usr/bin/tar', ['-xzf', archive, '-C', folder], { timeout: 180000 });
+  }
+  const root = path.join(folder, path.basename(archive, target === 'win-x64' ? '.zip' : '.tar.gz'));
+  const layout = targets[target];
   const info = JSON.parse(await files.readFile(path.join(root, 'build-info.json'), 'utf8'));
-  const digest = info?.sha256?.['MobileTV.exe'];
-  if (info?.version !== version || info.platform !== 'win32' || info.arch !== 'x64' ||
+  const digest = info?.sha256?.[layout.executable];
+  if (info?.version !== version || info.platform !== layout.platform || info.arch !== layout.arch ||
       typeof digest !== 'string' || !digestPattern.test(digest)) {
     throw new UpdateError('便携包内容与发布版本不匹配。');
   }
-  await files.access(path.join(root, 'runtime', 'node.exe'));
-  await files.access(path.join(root, 'app', 'desktop', 'main.js'));
-  await files.unlink(zip);
-  return { output: path.join(root, 'MobileTV.exe'), digest: digest.toLowerCase() };
+  await files.access(path.join(root, layout.runtime));
+  await files.access(path.join(root, layout.app, 'desktop', 'main.js'));
+  await files.unlink(archive);
+  return { output: path.join(root, layout.executable), digest: digest.toLowerCase() };
 }
 
 async function verifyExecutable({ output, digest }) {
@@ -191,7 +195,7 @@ async function verifyExecutable({ output, digest }) {
   if (hash.digest('hex') !== digest) throw new UpdateError('更新文件已发生变化，请重新下载。');
 }
 
-function createUpdater({ currentVersion, kind, directory, fetch = globalThis.fetch, onChange = () => {} }) {
+function createUpdater({ currentVersion, kind, target = 'win-x64', directory, fetch = globalThis.fetch, onChange = () => {} }) {
   const state = { currentVersion, kind, phase: kind ? 'idle' : 'unsupported' };
   let selected, executable, workFolder, pending;
   const status = () => ({ ...state });
@@ -214,16 +218,16 @@ function createUpdater({ currentVersion, kind, directory, fetch = globalThis.fet
         change({ phase: 'checking', latestVersion: null, size: null, error: null });
         selected = executable = undefined;
         await discard();
-        selected = await checkRelease(fetch, currentVersion, kind);
+        selected = await checkRelease(fetch, currentVersion, kind, target);
         change(selected ? { phase: 'available', latestVersion: selected.version, size: selected.asset.size } : { phase: 'current' });
       } else if (action === 'download' && selected && !executable) {
         change({ phase: 'downloading', progress: 0, downloadSource: null, error: null });
         await files.mkdir(directory, { recursive: true });
         workFolder = await files.mkdtemp(path.join(directory, 'v' + selected.version + '-'));
-        const verified = await download(fetch, selected, kind, workFolder, (progress, downloadSource) => change({ progress, downloadSource }));
+        const verified = await download(fetch, selected, kind, target, workFolder, (progress, downloadSource) => change({ progress, downloadSource }));
         if (kind === 'portable') {
           change({ phase: 'extracting' });
-          executable = await extractPortable(verified.output, workFolder, selected.version);
+          executable = await extractPortable(verified.output, workFolder, selected.version, target);
         } else {
           executable = verified;
         }

@@ -1,7 +1,7 @@
 {
   "name": "mobile-tv-screen",
   "version": "1.5.3",
-  "description": "Windows LAN media casting receiver with DLNA, basic AirPlay, TVBox compatibility and a browser remote",
+  "description": "LAN media casting receiver for Windows, macOS and Linux with DLNA, AirPlay, TVBox compatibility and a browser remote",
   "author": "gemron",
   "repository": {
     "type": "git",
@@ -19,8 +19,10 @@
     "start": "electron .",
     "dev": "node --watch src/server.js",
     "build:win": "node scripts/build-win.js",
+    "build:posix": "node scripts/build-posix.js",
     "build:installer": "node scripts/build-installer.js",
     "test:release": "node scripts/smoke-release.js",
+    "test:posix": "node scripts/smoke-posix.js",
     "test:installer": "node scripts/smoke-installer.js",
     "test:buffering": "node tests/buffering-browser.js",
     "test:4k": "node tests/high-resolution-browser.js",
@@ -65,6 +67,7 @@
     "ws": "^8.18.0"
   },
   "devDependencies": {
+    "@electron/packager": "20.3.1",
     "electron": "45.3.4",
     "rcedit": "5.0.2"
   }

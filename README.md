@@ -2,7 +2,7 @@
 
 # MobileTV
 
-**在 Windows 上接收投屏，也能独立浏览影视、播放直播。**
+**在 Windows、macOS 和 Linux 上接收投屏、浏览影视和播放直播。**
 
 电脑独立点播 / 直播 · DLNA / 影视投屏 · 基础 AirPlay · 网页遥控 · 键盘操作
 
@@ -80,9 +80,24 @@ MobileTV 在电脑上接收手机视频 App 的投屏请求，也能导入自己
 
 请完整解压 ZIP 后运行 MobileTV.exe。Electron 资源、接收服务与媒体工具随包分发，用户数据保存在用户目录，升级时沿用。
 
+### macOS 和 Linux 桌面版
+
+从正式发布页选择带有对应系统和架构的 `.tar.gz`。下表的后缀位于文件名末尾。
+
+| 系统 | CPU | 文件名后缀 |
+| --- | --- | --- |
+| macOS | Intel | `mac-x64.tar.gz` |
+| macOS | Apple Silicon | `mac-arm64.tar.gz` |
+| Linux | Intel / AMD 64 位 | `linux-x64.tar.gz` |
+| Linux | ARM64 | `linux-arm64.tar.gz` |
+
+- macOS 解压后打开 `MobileTV.app`。发行包采用临时签名，首次运行可能需要在「系统设置 → 隐私与安全性」批准。若系统询问局域网访问，请允许 MobileTV 接收投屏。[Apple 的应用打开说明](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac)
+- Linux 解压后运行 `./MobileTV`。使用支持 Electron 沙盒的桌面环境，并安装 GTK、NSS、ALSA 等 Chromium 运行库。
+- 两个平台均随包提供 Node.js。音轨转换、内置字幕和测试视频使用系统的 `ffmpeg` 与 `ffprobe`。macOS 可用 `brew install ffmpeg`，Ubuntu 或 Debian 可用 `sudo apt install ffmpeg`。
+
 ### 使用国内 npm 镜像下载
 
-在已安装 Node.js 24 的 Windows x64 电脑上运行下列命令。默认将离线安装包下载到当前目录。加上 `--portable` 可下载便携 ZIP。
+在已安装 Node.js 24 的电脑上运行下列命令。下载器按当前系统和 CPU 选包，将文件保存在当前目录。Windows 默认下载离线安装包，加上 `--portable` 下载便携 ZIP。macOS 和 Linux 下载对应架构的压缩包。
 
 ```powershell
 npm exec --yes --registry=https://registry.npmmirror.com --package=mobile-tv-screen@latest -- mobiletv
@@ -224,19 +239,23 @@ MKV 自动采用 FFmpeg 兼容封装，直接复制视频码流，音频转换�
 
 ### 用户数据
 
-Windows 发行版默认使用 `%LOCALAPPDATA%\MobileTV\data`：
+桌面版默认数据目录如下。
+
+- Windows 使用 `%LOCALAPPDATA%\MobileTV\data`。
+- macOS 使用 `~/Library/Application Support/MobileTV/data`。
+- Linux 使用 `$XDG_CONFIG_HOME/MobileTV/data`，未设置 `XDG_CONFIG_HOME` 时使用 `~/.config/MobileTV/data`。
 
 | 内容 | 保存方式 |
 | --- | --- |
 | `device-config.json` | 设备名称、UUID、MAC 标识；首次运行生成 |
 | `uploads/` | 上传文件；每次上传完成后清理到最近 12 个文件，单文件上限 2 GiB |
 | `sample-test.mp4` | 按需生成的本地诊断视频 |
-| `logs/` | Windows 启动器的运行日志 |
+| `logs/` | 桌面启动器的运行日志 |
 | `electron/<端口>/` | Electron 窗口配置、网页存储及缓存 |
 | `browser/`、`browser-chrome/` | 旧版播放窗口的配置。窗口内的本地偏好在 Electron 中单独保存 |
 | 播放历史、状态和分片缓存 | 进程内存中保存，接收服务重启后清空 |
 
-Electron 源码启动与 Windows 发行版共用上述用户目录。直接运行 Node 接收服务时默认使用项目下的 `data/`。两种方式都支持 `MOBILETV_DATA_DIR`。
+Electron 源码启动与同平台发行版共用上述用户目录。直接运行 Node 接收服务时默认使用项目下的 `data/`。两种方式都支持 `MOBILETV_DATA_DIR`。
 
 ### 环境变量和启动参数
 
@@ -264,7 +283,7 @@ Windows 启动器参数：
 
 ## 从源码运行
 
-推荐使用 **Node.js 24 LTS** 和可通过 `PATH` 调用的 FFmpeg。Windows 桌面发行版针对 Windows 10 2004 及以上、Windows 11 x64 构建；其他系统可以自行尝试 Node.js 服务，但没有对应的桌面安装包与同等验证范围。
+推荐使用 **Node.js 24 LTS** 和可通过 `PATH` 调用的 FFmpeg。Windows 桌面版支持 Windows 10 2004 及以上和 Windows 11 x64。macOS 与 Linux 构建支持 x64 和 ARM64。
 
 ```powershell
 git clone https://github.com/gemron/mobile-tv-screen.git
@@ -285,7 +304,7 @@ npm run start:server
 
 ### GitHub Actions 自动发布
 
-提交一致的 `package.json` 和 `package-lock.json` 版本号，再推送对应的 `vX.Y.Z` 标签。Windows 任务会构建并测试便携包和两种安装器。GitHub Release 和 npm 使用同一份构建产物。npm 先发布安装包与便携包分片，最后发布 `latest` 下载入口。可在 `docs/releases/vX.Y.Z.md` 编写发布说明。手动运行工作流会生成并检查两种渠道的测试产物。
+提交一致的 `package.json` 和 `package-lock.json` 版本号，再推送对应的 `vX.Y.Z` 标签。Windows 任务构建并测试便携包和两种安装器，macOS 和 Linux 分别在 x64 和 ARM64 运行器上构建并测试。GitHub Release 和 npm 使用同一份构建产物。npm 先发布各平台分片，最后发布 `latest` 下载入口。可在 `docs/releases/vX.Y.Z.md` 编写发布说明。手动运行工作流用于验证构建，可选择只验证 macOS 和 Linux。
 
 首次启用 npm 自动发布时，在 `mobile-tv-screen` 的 Trusted Publisher 设置中选择 GitHub Actions。所有者填 `gemron`，仓库填 `mobile-tv-screen`，工作流文件填 `build-release.yml`，勾选允许 `npm publish`。GitHub Actions 使用 OIDC 凭证。首次发布应在授权后的两天内完成。[npm Trusted Publishing 文档](https://docs.npmjs.com/trusted-publishers/)
 
@@ -401,7 +420,7 @@ docs/images/            README 演示截图
 <details>
 <summary><strong>怎么升级、校验或卸载？</strong></summary>
 
-在 Windows 桌面版打开「设备设置 → 软件更新」，点击「检查更新」。发现 GitHub 正式新版后，优先从国内 npm 镜像下载，校验 GitHub 发布的 SHA‑256。镜像文件缺失或校验失败会回退到 GitHub。确认后，安装版打开升级向导，便携版解压到用户数据目录的 `updates` 文件夹并启动新版。确认窗口会显示新版便携文件夹的位置。
+在桌面版打开「设备设置 → 软件更新」，点击「检查更新」。发现适用于当前系统和架构的 GitHub 正式新版后，优先从国内 npm 镜像下载，校验 GitHub 发布的 SHA‑256。镜像文件缺失或校验失败会回退到 GitHub。确认后，Windows 安装版打开升级向导，其余发行包解压到用户数据目录的 `updates` 文件夹并启动新版。确认窗口会显示新版文件夹的位置。
 
 也可以从托盘完全退出旧版，手动运行新的安装包或将便携版解压到新目录。用户配置与上传目录独立保存，卸载后如需清除，可在确认不再需要文件后自行删除数据目录。
 

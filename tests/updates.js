@@ -11,6 +11,7 @@ const { gzipSync } = require('node:zlib');
 const tar = require('tar-stream');
 const { createUpdater, isInstalled } = require('../desktop/updates');
 const { downloadFromNpm, partBytes, partVersion } = require('../desktop/npm-download');
+const { releaseTarget, assetKind } = require('../desktop/release-target');
 
 const version = '1.10.0';
 const tag = 'v' + version;
@@ -20,6 +21,25 @@ const cdn = 'https://release-assets.githubusercontent.com/test';
 const installer = 'MobileTV-' + version + '-Setup-x64.exe';
 const portable = 'MobileTV-' + version + '-win-x64-20261129-151233.zip';
 const sha = content => createHash('sha256').update(content).digest('hex');
+
+test('desktop and npm select the matching macOS and Linux CPU architecture', async () => {
+  for (const [platform, arch, target] of [
+    ['darwin', 'x64', 'mac-x64'], ['darwin', 'arm64', 'mac-arm64'],
+    ['linux', 'x64', 'linux-x64'], ['linux', 'arm64', 'linux-arm64'],
+  ]) {
+    assert.equal(releaseTarget(platform, arch), target);
+    const filename = 'MobileTV-' + version + '-' + target + '.tar.gz';
+    assert.equal(assetKind(target, version, filename), 'portable');
+    assert.equal(assetKind('win-x64', version, filename), undefined);
+    assert.equal(partVersion(version, 'portable', 1, target), version + '-' + target + '-portable.1');
+    const { fetch } = fixture({ name: filename });
+    const updater = createUpdater({ currentVersion: '1.9.9', kind: 'portable', target, fetch });
+    assert.equal((await updater.perform('check')).latestVersion, version);
+    const windows = createUpdater({ currentVersion: '1.9.9', kind: 'portable', fetch });
+    assert.match((await windows.perform('check')).error, /尚未就绪/);
+  }
+  assert.equal(releaseTarget('linux', 'ia32'), undefined);
+});
 
 function fixture({ name = installer, body = Buffer.from('installer fixture'), metadata = {}, redirect = cdn } = {}) {
   const sums = Buffer.from(sha(body) + '  ' + name + '\n');

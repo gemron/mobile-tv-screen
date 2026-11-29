@@ -1,21 +1,26 @@
-name: Build and publish Windows and npm releases
+name: Build and publish desktop and npm releases
 
 on:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
+    inputs:
+      posix_only:
+        description: Build and test only macOS and Linux artifacts
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: windows-release-${{ github.ref }}
+  group: desktop-release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
   windows:
-    if: github.event_name != 'push' || !github.event.deleted
+    if: (github.event_name != 'push' || !github.event.deleted) && !inputs.posix_only
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
@@ -47,13 +52,9 @@ jobs:
       - run: npm run test:release -- --zip
       - run: npm run test:installer
       - run: npm run test:installer -- --online
-      - run: npm run build:npm
-      - name: Validate npm packages without publishing
-        if: github.event_name == 'workflow_dispatch'
-        run: npm run publish:npm -- --dry-run
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: MobileTV-windows-x64
+          name: MobileTV-release-windows-x64
           compression-level: 0
           if-no-files-found: error
           path: |
@@ -61,6 +62,82 @@ jobs:
             dist/*-Setup-x64.exe
             dist/*.sha256
             dist/SHA256SUMS.txt
+  posix:
+    if: github.event_name != 'push' || !github.event.deleted
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: mac-x64
+            runner: macos-15-intel
+          - target: mac-arm64
+            runner: macos-15
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.14.0
+          cache: npm
+      - run: npm ci
+      - name: Prepare Linux desktop and media tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install --yes --no-install-recommends ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
+      - name: Prepare macOS media tools
+        if: runner.os == 'macOS'
+        run: brew list --versions ffmpeg || brew install ffmpeg
+      - run: npm run build:posix
+        env:
+          MOBILETV_BUILD_TARGET: ${{ matrix.target }}
+      - name: Run native Linux release test
+        if: runner.os == 'Linux'
+        run: xvfb-run -a npm run test:posix -- --ci-sandbox
+      - name: Run native macOS release test
+        if: runner.os == 'macOS'
+        run: npm run test:posix
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: MobileTV-release-${{ matrix.target }}
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+
+  package_npm:
+    needs: [windows, posix]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.14.0
+      - run: npm ci --omit=dev --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: MobileTV-release-*
+          merge-multiple: true
+          path: dist
+      - name: Pack verified desktop release assets for npm
+        run: |
+          cat dist/*.tar.gz.sha256 >> dist/SHA256SUMS.txt
+          npm run build:npm -- --release-dir dist --all-targets
+      - name: Validate npm packages without publishing
+        if: github.event_name == 'workflow_dispatch'
+        run: npm run publish:npm -- --dry-run
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MobileTV-npm
@@ -70,7 +147,7 @@ jobs:
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: windows
+    needs: [windows, posix]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -80,7 +157,8 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: MobileTV-windows-x64
+          pattern: MobileTV-release-*
+          merge-multiple: true
           path: dist
       - name: Verify and publish release assets
         shell: bash
@@ -96,10 +174,15 @@ jobs:
           fi
           offline="MobileTV-$version-Setup-x64.exe"
           online="MobileTV-$version-Online-Setup-x64.exe"
-          assets=("${portable[0]}" "dist/$offline" "dist/$online" dist/SHA256SUMS.txt)
+          native=(dist/MobileTV-"$version"-{mac,linux}-{x64,arm64}.tar.gz)
+          for asset in "${native[@]}"; do
+            test -f "$asset"
+          done
+          cat dist/*.tar.gz.sha256 >> dist/SHA256SUMS.txt
+          assets=("${portable[0]}" "dist/$offline" "dist/$online" "${native[@]}" dist/SHA256SUMS.txt)
           (
             cd dist
-            diff <(cut -d' ' -f3- SHA256SUMS.txt | sort) <(printf '%s\n' "${portable[0]##*/}" "$offline" "$online" | sort)
+            diff <(cut -d' ' -f3- SHA256SUMS.txt | sort) <(printf '%s\n' "${portable[0]##*/}" "$offline" "$online" "${native[@]##*/}" | sort)
             sha256sum --check --strict SHA256SUMS.txt
           )
           notes=(--generate-notes)
@@ -111,7 +194,7 @@ jobs:
 
   publish_npm:
     if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'gemron/mobile-tv-screen'
-    needs: windows
+    needs: package_npm
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

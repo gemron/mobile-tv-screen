@@ -6,6 +6,7 @@ const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { createGunzip } = require('node:zlib');
 const tar = require('tar-stream');
+const { targets } = require('./release-target');
 
 const packageName = 'mobile-tv-screen';
 const partBytes = 48 * 1024 ** 2;
@@ -16,8 +17,8 @@ const allowedHosts = {
   [npm]: new Set(['registry.npmjs.org']),
 };
 
-function partVersion(version, kind, number) {
-  return version + '-win-x64-' + kind + '.' + number;
+function partVersion(version, kind, number, target = 'win-x64') {
+  return version + '-' + target + '-' + kind + '.' + number;
 }
 
 function limitBytes(limit) {
@@ -88,8 +89,9 @@ async function writePart(body, destination, first, size, count, signal) {
   if (!found) throw new Error('npm 包缺少下载分片');
 }
 
-async function downloadFromNpm({ fetch = globalThis.fetch, registry = mirror, version, kind, size, digest, destination, onProgress = () => {} }) {
-  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) || !['setup', 'portable'].includes(kind) ||
+async function downloadFromNpm({ fetch = globalThis.fetch, registry = mirror, version, kind, target = 'win-x64', size, digest, destination, onProgress = () => {} }) {
+  if (!/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) || !Object.hasOwn(targets, target) ||
+      (kind !== 'portable' && (target !== 'win-x64' || kind !== 'setup')) ||
       !Number.isSafeInteger(size) || size < 1 || size > 2 * 1024 ** 3 || !/^[a-f0-9]{64}$/.test(digest)) {
     throw new Error('npm 下载清单无效');
   }
@@ -106,7 +108,7 @@ async function downloadFromNpm({ fetch = globalThis.fetch, registry = mirror, ve
   const parts = Math.ceil(size / partBytes);
   for (let part = 1; part <= parts; part++) {
     const expected = Math.min(partBytes, size - received);
-    const body = await requestPart(fetch, registry, partVersion(version, kind, part), signal);
+    const body = await requestPart(fetch, registry, partVersion(version, kind, part, target), signal);
     await writePart(body, destination, part === 1, expected, count, signal);
   }
   if (received !== size || hash.digest('hex') !== digest) throw new Error('npm 下载的文件未通过 SHA-256 校验');

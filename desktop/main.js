@@ -4,6 +4,7 @@ const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, ipcMain } = 
 const { execFileSync, fork, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
+const { releaseTarget } = require('./release-target');
 
 function doubleClickInterval() {
   if (process.platform === 'win32') {
@@ -25,7 +26,9 @@ else launch();
 function launch() {
   const origin = 'http://127.0.0.1:' + port;
   const data = path.resolve(process.env.MOBILETV_DATA_DIR || path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'MobileTV', 'data'));
-  const install = path.dirname(process.execPath);
+  const useWindowControls = process.platform === 'win32';
+  const target = releaseTarget();
+  const install = useWindowControls ? path.dirname(process.execPath) : process.resourcesPath;
   const root = app.isPackaged ? path.join(install, 'app') : path.join(__dirname, '..');
   const logs = path.join(data, 'logs');
   app.setName('MobileTV');
@@ -39,7 +42,6 @@ function launch() {
   let win, tray, receiver, ready = false, closing = false;
   let updater, nextExecutable;
   const icon = nativeImage.createFromPath(path.join(root, 'desktop', 'icon.png'));
-  const useWindowControls = process.platform === 'win32';
 
   function isWindowRequest(event) {
     return win && event.sender === win.webContents && event.senderFrame &&
@@ -51,13 +53,16 @@ function launch() {
       if (typeof dark !== 'boolean' || !isWindowRequest(event)) return;
       win.setTitleBarOverlay({ symbolColor: dark ? '#edf6ff' : '#0c213c' });
     });
+  }
+  if (target) {
     ipcMain.handle('mobiletv:updates', (event, action) => {
       if (closing || !isWindowRequest(event) || !['status', 'check', 'download', 'apply', 'notes'].includes(action)) return;
       if (!updater) {
         const { createUpdater, isInstalled } = require('./updates');
         updater = createUpdater({
           currentVersion: app.getVersion(),
-          kind: app.isPackaged ? (isInstalled(install) ? 'installed' : 'portable') : null,
+          kind: app.isPackaged ? (useWindowControls && isInstalled(install) ? 'installed' : 'portable') : null,
+          target,
           directory: path.join(data, 'updates'),
           onChange: state => {
             if (win && !win.webContents.isDestroyed()) win.webContents.send('mobiletv:updates-state', state);
@@ -85,7 +90,7 @@ function launch() {
         next.unref();
       } catch {
         shell.showItemInFolder(nextExecutable);
-        dialog.showErrorBox('新版启动失败', '请在已打开的文件夹中运行 MobileTV.exe。');
+        dialog.showErrorBox('新版启动失败', '请在已打开的文件夹中运行 MobileTV。');
       }
     });
   }
@@ -159,12 +164,19 @@ function launch() {
     if (closing) return;
     if (!(status?.identity?.deviceName && status?.tvUrl && status?.state)) {
       const fd = fs.openSync(path.join(logs, 'receiver-' + Date.now() + '.log'), 'a');
+      const runtime = useWindowControls ? 'node.exe' : 'node';
+      const mediaPaths = useWindowControls && app.isPackaged ? [path.join(install, 'tools')] : [];
+      // A Finder launch does not normally inherit a Homebrew shell's PATH.
+      if (process.platform === 'darwin') mediaPaths.push(
+        process.arch === 'arm64' ? '/opt/homebrew/bin' : '/usr/local/bin',
+        process.arch === 'arm64' ? '/usr/local/bin' : '/opt/homebrew/bin',
+      );
       try {
         receiver = fork(path.join(root, 'desktop', 'receiver.js'), [], {
-          execPath: app.isPackaged ? path.join(install, 'runtime', 'node.exe') : process.env.npm_node_execpath || 'node',
+          execPath: app.isPackaged ? path.join(install, 'runtime', runtime) : process.env.npm_node_execpath || 'node',
           cwd: root, execArgv: [], windowsHide: true, stdio: ['ignore', fd, fd, 'ipc'],
           env: { ...process.env, PORT: String(port), MOBILETV_DATA_DIR: data,
-            PATH: app.isPackaged ? path.join(install, 'tools') + path.delimiter + process.env.PATH : process.env.PATH },
+            PATH: [...mediaPaths, process.env.PATH].filter(Boolean).join(path.delimiter) },
         });
       } finally { fs.closeSync(fd); }
       await new Promise((resolve, reject) => {
@@ -197,6 +209,7 @@ function launch() {
     if (request.quit) app.quit();
     else if (request.show) openWindow();
   });
+  if (process.platform === 'darwin') app.on('activate', openWindow);
   app.on('window-all-closed', () => { /* The tray keeps receiving casts. */ });
   app.on('before-quit', event => {
     closing = true;
