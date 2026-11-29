@@ -10,6 +10,7 @@ const { SegmentCache } = require('./segmentCache');
 const { OriginalRangeCache } = require('./originalRangeCache');
 const { OriginalHttpPool } = require('./originalHttpPool');
 const { MediaTracks } = require('./mediaTracks');
+const { mp4NeedsAudioSync } = require('./mp4Timeline');
 const { RemuxBuffer } = require('./remuxBuffer');
 const mediaHeaders = require('./mediaHeaders');
 const { HlsAdFilter } = require('./hlsAdFilter');
@@ -237,6 +238,33 @@ function createProxyRouter(options = {}) {
   };
   router.get('/media/tracks',trackTask(async(req,signal)=>{const result=await tracks.list(req.query.sessionId,signal);signal.throwIfAborted();castState.setMediaDuration(result);return result;}));
   router.post('/media/subtitles',express.json({limit:'4kb'}),trackTask((req,signal)=>tracks.subtitles(req.body?.sessionId,req.body?.index,req.body?.position,signal,{exact:req.body?.exact===true})));
+  router.get('/media/audio-clock', trackTask(async (req, signal) => {
+    const state = tracks.current(req.query.sessionId);
+    const base = 'http://127.0.0.1:' + req.socket.localPort;
+    const source = new URL(state.url, base);
+    const proxy = source.origin === base && source.pathname === '/api/proxy';
+    const target = proxy ? new URL(source.searchParams.get('url') || '', base) : source;
+    if (state.mediaType !== 'video' || state.metadata?.isLive || state.audioTrack != null || state.burnSubtitle != null ||
+        !['http:', 'https:'].includes(target.protocol) || (target.origin === base && target.pathname.startsWith('/api/transcode')) ||
+        !(/^(video\/mp4|video\/quicktime)\b/i.test(state.metadata?.mimeType || '') || /\.(mp4|m4v|mov)$/i.test(target.pathname))) {
+      return { needsSync: false };
+    }
+    const stream = proxy ? source : new URL('/api/proxy?' + new URLSearchParams({ url: source.href }), base);
+    stream.searchParams.set('seekRead', '1');
+    const bounded = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+    const needsSync = await mp4NeedsAudioSync(async (start, length) => {
+      const response = await fetch(stream, { headers: { Range: `bytes=${start}-${start + length - 1}` }, signal: bounded, redirect: 'error' });
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '');
+      if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) >= start + length ||
+          Number(response.headers.get('content-length')) !== Number(range[2]) - start + 1) {
+        await response.body?.cancel();
+        return { buffer: Buffer.alloc(0), total: 0 };
+      }
+      return { buffer: Buffer.from(await response.arrayBuffer()), total: Number(range[3]) };
+    });
+    tracks.current(state.sessionId);
+    return { needsSync };
+  }));
   const remuxBuffers = new Set();
   router.stopStaleSubtitleBurns = snapshot => {
     for (const item of remuxBuffers) {
@@ -510,6 +538,7 @@ function createProxyRouter(options = {}) {
       .join('\r\n') + '\r\n';
 
     const snapshot = castState.getSnapshot();
+    const isLive = Boolean(snapshot.metadata?.isLive);
     const requestId = /^[a-z0-9_-]{1,80}$/i.test(String(req.query.requestId || '')) ? String(req.query.requestId) : '';
     const subtitleBurn = !audioUrl && burnSubtitle !== null;
     const heavyTranscode = reencode || burnSubtitle !== null;
@@ -616,6 +645,11 @@ function createProxyRouter(options = {}) {
     // Browser output always has a 48 kHz stereo AAC track, including AC-3 / DTS /
     // TrueHD multi-channel or high-sample-rate Blu-ray sources.
     args.push('-ac','2','-ar','48000');
+    if (req.query.syncAudio === '1' && !isLive && !audioUrl && !subtitleBurn) {
+      // Spread short clock gaps over nearby audio samples, limiting the rate
+      // change to 3.2%. Larger discontinuities still need immediate correction.
+      args.push('-af', 'aresample=48000:flags=res:min_comp=0.003:min_hard_comp=0.14:max_soft_comp=0.032');
+    }
 
     // A copied video keeps its keyframe preroll while encoded audio is trimmed
     // to the requested seek time. Wait for initial packets before writing the
@@ -625,7 +659,6 @@ function createProxyRouter(options = {}) {
     args.push('-movflags', 'frag_keyframe+empty_moov+delay_moov+default_base_moof', '-frag_duration', '1000000', '-flush_packets', '1', '-f', 'mp4', 'pipe:1');
 
     const ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const isLive = Boolean(snapshot.metadata?.isLive);
     const reserve = new RemuxBuffer({ live: isLive, ...(!isLive && heavyTranscode ? { maxBytes: (subtitleBurn ? 8 : 16) * 1024 * 1024 } : {}) });
     let closed = false;
 

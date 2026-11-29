@@ -70,6 +70,7 @@
     btnFitMode: $('btnFitMode'),
     btnSnapshot: $('btnSnapshot'),
     btnPip: $('btnPip'),
+    btnResyncVideo: $('btnResyncVideo'),
     btnFullscreen: $('btnFullscreen'),
 
     logDrawer: $('logDrawer'),
@@ -108,6 +109,14 @@
   let lastDroppedCount = 0;
   let lastFrameTs = performance.now();
   let autoplayMutedFallback = false;
+  let videoClockRequest = null;
+  let lastClockSample = -Infinity;
+  let lateVideoSamples = 0;
+  let lastVideoResync = -Infinity;
+  let automaticVideoResyncs = 0;
+  let videoWasResynced = false;
+  let streamModeBeforeAudioSync = null;
+  let audioClockProbe = null;
   window.MobileTVPlayerState = () => currentState;
   window.MobileTVActiveStreamMode = () => activeStreamMode;
 
@@ -144,6 +153,7 @@
   }
 
   function seekPlayback(position) {
+    resetVideoClock();
     const target = Math.max(0, Number(position) || 0);
     const video = els.tvVideo;
     if (activeStreamMode === 'transcode') {
@@ -162,6 +172,104 @@
       }
       video.currentTime = relative;
     } else video.currentTime = target;
+  }
+
+  function resetVideoClock() {
+    if (videoClockRequest !== null) els.tvVideo.cancelVideoFrameCallback?.(videoClockRequest);
+    videoClockRequest = null;
+    lastClockSample = -Infinity;
+    lateVideoSamples = 0;
+  }
+
+  function canResyncVideo(video) {
+    return Boolean(activeUrl && currentState?.mediaType === 'video' && !currentState.metadata?.isLive &&
+      !video.seeking && !video.ended && video.videoWidth && video.readyState >= 2 &&
+      Number.isFinite(video.currentTime) && playbackDuration() > 0);
+  }
+
+  function startAudioSync() {
+    const position = playbackPosition();
+    streamDuration = playbackDuration();
+    streamModeBeforeAudioSync = activeStreamMode;
+    activeStreamMode = 'transcode';
+    els.selectStreamMode.value = 'transcode';
+    pendingStartPos = 0;
+    fallbackStage = 2;
+    attachVideoOrAudioStream(activeUrl, 'transcode', position);
+    window.MobileTVUI?.toast?.('正在用兼容封装同步音画');
+  }
+
+  function resyncVideo(manual = false) {
+    if (!canResyncVideo(els.tvVideo)) return false;
+    const useCompatibleClock = (manual || videoWasResynced) && requestedStreamMode === 'auto' && !hlsPlayer && !mpegtsPlayer;
+    if (streamModeBeforeAudioSync === null && activeBurnSubtitle === null && !isServerRemux(activeUrl) &&
+        (useCompatibleClock || activeStreamMode === 'transcode')) {
+      startAudioSync();
+    } else {
+      // A small backward seek flushes the decoder while retaining the current source.
+      seekPlayback(Math.max(0, playbackPosition() - 0.15));
+      window.MobileTVUI?.toast?.('正在重新同步音画');
+    }
+    videoWasResynced = true;
+    lastVideoResync = performance.now();
+    return true;
+  }
+
+  function canSampleVideoClock(video) {
+    return canResyncVideo(video) && currentState.status === 'PLAYING' && !video.paused &&
+      !document.hidden && !isUserSeeking && video.readyState >= 3 &&
+      !hlsPlayer && !mpegtsPlayer && activeStreamMode !== 'transcode';
+  }
+
+  function checkAudioClock(video) {
+    if (requestedStreamMode !== 'auto' || !canSampleVideoClock(video) || activeAudioTrack !== null || activeBurnSubtitle !== null) return;
+    if (audioClockProbe) {
+      if (audioClockProbe.needsSync) {
+        audioClockProbe.needsSync = false;
+        startAudioSync();
+      }
+      return;
+    }
+    const mime = currentState.metadata?.mimeType || '';
+    let source;
+    try { source = new URL(activeUrl, location.href); } catch { return; }
+    const file = source.pathname === '/api/proxy' ? source.searchParams.get('url') : source.pathname;
+    if (!/^(video\/mp4|video\/quicktime)\b/i.test(mime) && !/\.(mp4|m4v|mov)(?:[?#]|$)/i.test(file || '')) return;
+    const controller = new AbortController();
+    const probe = audioClockProbe = { controller, needsSync: false };
+    fetch('/api/media/audio-clock?sessionId=' + encodeURIComponent(activeSessionId), { signal: controller.signal })
+      .then(response => response.ok ? response.json() : null)
+      .then(result => { probe.needsSync = result?.needsSync === true; })
+      .catch(() => {});
+  }
+
+  function sampleVideoClock(video) {
+    if (!canSampleVideoClock(video)) { resetVideoClock(); return; }
+    if (videoClockRequest !== null || typeof video.requestVideoFrameCallback !== 'function' || automaticVideoResyncs >= 2) return;
+    const request = video.requestVideoFrameCallback((now, frame) => {
+      if (videoClockRequest !== request) return;
+      videoClockRequest = null;
+      if (!canSampleVideoClock(video) || !Number.isFinite(frame.mediaTime) ||
+          now - frame.expectedDisplayTime > 200 || video.currentTime - frame.mediaTime < 0.45) {
+        resetVideoClock();
+        return;
+      }
+      // Require consecutive samples so normal frame cadence and isolated stalls
+      // cannot trigger a seek. Limit automatic corrections within each source.
+      if (now - lastClockSample > 2000) lateVideoSamples = 0;
+      lastClockSample = now;
+      lateVideoSamples++;
+      if (lateVideoSamples < 3 || now - lastVideoResync < 10000 || video.currentTime < 1) return;
+      // Only resynchronize automatically when the target is already available.
+      const target = video.currentTime - 0.15;
+      const buffered = video.buffered;
+      for (let i = 0; i < buffered.length; i++) {
+        if (target < buffered.start(i) || target >= buffered.end(i)) continue;
+        if (resyncVideo()) automaticVideoResyncs++;
+        break;
+      }
+    });
+    videoClockRequest = request;
   }
 
   async function safePlay(video) {
@@ -290,6 +398,7 @@
   }
 
   function destroyMediaEngines() {
+    resetVideoClock();
     clearViewportClick();
     els.seekPreview.hidden = true;
     remuxPlayer?.destroy();
@@ -368,6 +477,7 @@
 
     const showSeek = (type === 'video' || type === 'audio') && !currentState?.metadata?.isLive;
     els.seekRow.style.display = showSeek ? 'flex' : 'none';
+    if (els.btnResyncVideo) els.btnResyncVideo.hidden = type !== 'video' || !showSeek;
   }
 
   function updateVideoResolution() {
@@ -383,7 +493,13 @@
     transcodeBase = mode === 'transcode' ? Math.max(0, resumePosition) : 0;
     window.MobileTVSubtitles?.setTimeline(transcodeBase);
     let resolvedUrl = resolvePlaybackUrl(rawUrl, mode, transcodeBase);
-    if(mode==='transcode'){remuxRequestId=(window.crypto?.randomUUID?.()||'mt_'+Date.now().toString(36))+'_'+(++remuxRequestSerial);const value=new URL(resolvedUrl,location.href);value.searchParams.set('requestId',remuxRequestId);resolvedUrl=value.pathname+value.search;}
+    if (mode === 'transcode') {
+      remuxRequestId = (window.crypto?.randomUUID?.() || 'mt_' + Date.now().toString(36)) + '_' + (++remuxRequestSerial);
+      const value = new URL(resolvedUrl, location.href);
+      value.searchParams.set('requestId', remuxRequestId);
+      if (streamModeBeforeAudioSync !== null) value.searchParams.set('syncAudio', '1');
+      resolvedUrl = value.pathname + value.search;
+    }
     if(mode==='transcode'&&(currentState?.audioTrack!=null||currentState?.burnSubtitle!=null)){const value=new URL(resolvedUrl,location.href);if(currentState.audioTrack!=null)value.searchParams.set('audioTrack',currentState.audioTrack);if(currentState.burnSubtitle!=null)value.searchParams.set('burnSubtitle',currentState.burnSubtitle);resolvedUrl=value.pathname+value.search;}
     if (transcodeBase > 0) {const value=new URL(resolvedUrl,location.href);value.searchParams.set('start',String(transcodeBase));resolvedUrl=value.pathname+value.search;}
     const cleanPath = rawUrl.split('?')[0].toLowerCase();
@@ -521,6 +637,15 @@
     streamDuration = playbackDuration();
     pendingStartPos = position;
     pendingStartUnit = 'seconds';
+    if (streamModeBeforeAudioSync !== null) {
+      activeStreamMode = streamModeBeforeAudioSync;
+      streamModeBeforeAudioSync = null;
+      fallbackStage = activeStreamMode === 'transcode' ? 2 : activeStreamMode === 'proxy' ? 1 : 0;
+      els.selectStreamMode.value = activeStreamMode;
+      attachVideoOrAudioStream(rawUrl, activeStreamMode, position);
+      window.MobileTVUI?.toast?.('校准封装加载失败，已恢复原播放方式');
+      return;
+    }
     if (fallbackStage === 0 && !isSameOriginStreamUrl(rawUrl) && activeStreamMode === 'direct') {
       fallbackStage = 1;
       activeStreamMode = 'proxy';
@@ -587,11 +712,19 @@
     els.tvVideo.playbackRate = snap.playbackRate || 1;
 
     const mediaChanged = snap.sessionId !== activeSessionId || snap.url !== activeUrl;
-    if (mediaChanged) els.metricBuffer.hidden = true;
+    if (mediaChanged) {
+      els.metricBuffer.hidden = true;
+      audioClockProbe?.controller.abort();
+      audioClockProbe = null;
+      lastVideoResync = -Infinity;
+      automaticVideoResyncs = 0;
+    }
     if(!mediaChanged&&Number(snap.metadata?.duration)>0){streamDuration=Number(snap.metadata.duration);els.seekSlider.max=streamDuration;els.lblDuration.textContent=formatSec(streamDuration);}
     const sessionChanged = mediaChanged || (snap.streamMode || 'auto') !== requestedStreamMode || (snap.audioTrack??null)!==activeAudioTrack || (snap.burnSubtitle??null)!==activeBurnSubtitle;
     if (sessionChanged) {
       nativeRemuxOnly = false;
+      streamModeBeforeAudioSync = null;
+      videoWasResynced = false;
       const joiningPlayback = !prev && Number(snap.position) > 1 && Number(snap.duration) > 0 && !snap.metadata?.isLive;
       const queuedPosition = pendingStartPos > 0 ? pendingStartUnit !== 'seconds' && pendingStartPos <= 1 && playbackDuration() > 1 ? pendingStartPos * playbackDuration() : pendingStartPos : playbackPosition();
       const position = mediaChanged ? joiningPlayback ? Number(snap.position) : Number(snap.startPosition) || 0 : queuedPosition;
@@ -601,6 +734,8 @@
       activeStreamMode = snap.streamMode || 'auto';
       requestedStreamMode = activeStreamMode;
       activeAudioTrack=snap.audioTrack??null;activeBurnSubtitle=snap.burnSubtitle??null;
+      if (activeStreamMode === 'transcode' && snap.mediaType === 'video' && !snap.metadata?.isLive &&
+          activeBurnSubtitle === null && !isServerRemux(snap.url)) streamModeBeforeAudioSync = 'transcode';
       els.selectStreamMode.value = activeStreamMode;
       pendingStartPos = position;
       pendingStartUnit = mediaChanged && !joiningPlayback ? snap.startPositionUnit || 'auto' : 'seconds';
@@ -629,6 +764,7 @@
         if (snap.status === 'PLAYING') {
           startNativePlayback(els.tvVideo);
         } else if (snap.status === 'PAUSED') {
+          resetVideoClock();
           els.tvVideo.pause();
         }
       }
@@ -955,6 +1091,7 @@
   });
 
   els.tvVideo.addEventListener('waiting', () => {
+    resetVideoClock();
     if (!autoplayMutedFallback) {
       els.bufferingPill.textContent = '正在缓冲...';
       els.bufferingPill.classList.add('show');
@@ -1007,6 +1144,7 @@
   for (const event of ['progress', 'durationchange', 'seeked', 'emptied']) els.tvVideo.addEventListener(event, updateSeekBuffer);
 
   els.tvVideo.addEventListener('ended', () => {
+    resetVideoClock();
     if(activeStreamMode==='transcode'&&!streamDuration&&Number.isFinite(els.tvVideo.duration))streamDuration=els.tvVideo.duration+transcodeBase;
     sendTelemetry(true);
     if(currentState?.protocol!=='BilibiliCast')postControl({ action: 'pause' });
@@ -1021,6 +1159,8 @@
   setInterval(() => {
     if (!currentState || currentState.status !== 'PLAYING' || currentState.mediaType !== 'video') return;
     const v = els.tvVideo;
+    checkAudioClock(v);
+    sampleVideoClock(v);
     const now = performance.now();
     const dt = Math.max(0.1, (now - lastFrameTs) / 1000);
     let fpsText = '--';
@@ -1205,6 +1345,8 @@
       els.tvVideo.requestPictureInPicture?.().catch(() => {});
     }
   });
+
+  els.btnResyncVideo?.addEventListener('click', () => resyncVideo(true));
 
   els.btnFullscreen.addEventListener('click', toggleFullscreen);
   els.btnStandbyFullscreen.addEventListener('click', toggleFullscreen);

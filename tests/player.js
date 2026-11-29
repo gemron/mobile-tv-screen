@@ -19,7 +19,7 @@ castState.stop('Test');
 
 // Run the actual TV script with browser boundaries stubbed. Inspect the URL
 // handed to the media engine rather than duplicating the routing implementation.
-function createPlayer({ hls = false, now = () => performance.now(), origin = 'http://127.0.0.1:8080', doubleClickMs } = {}) {
+function createPlayer({ hls = false, now = () => performance.now(), origin = 'http://127.0.0.1:8080', doubleClickMs, fetch = () => new Promise(() => {}) } = {}) {
   const elements = new Map();
   const intervals = [];
   const hlsSources = [];
@@ -80,12 +80,13 @@ function createPlayer({ hls = false, now = () => performance.now(), origin = 'ht
     window: { addEventListener() {}, mobileTVDoubleClickMs: doubleClickMs, ...(hls ? { Hls: FakeHls } : {}) },
     location: new URL(origin),
     URL,
+    AbortController,
     WebSocket: FakeWebSocket,
     performance: { now },
     setInterval(fn, ms) { intervals.push({ fn, ms }); },
     setTimeout(fn, ms) { const id = ++nextTimer; timers.set(id, { fn, ms }); return id; },
     clearTimeout(id) { timers.delete(id); },
-    fetch: () => new Promise(() => {}),
+    fetch,
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/tv.js'), 'utf8'), context);
   return {
@@ -195,6 +196,101 @@ const fpsVideo = fpsPlayer.cast('/fixture.mp4','transcode');
 fpsVideo.getVideoPlaybackQuality = () => ({ totalVideoFrames: 24, droppedVideoFrames: 5 });
 fpsClock = 1000; fpsPlayer.runInterval(1000);
 assert.match(fpsPlayer.elements.get('metricPerf').textContent, /FPS: 19 \| 丢帧:21%/, 'FPS counts presented frames rather than including dropped frames');
+let syncClock = 0, nextFrame = 0;
+const syncPlayer = createPlayer({ now: () => syncClock });
+const syncVideo = syncPlayer.cast('/video.mp4', 'auto');
+syncVideo.readyState = 4;
+syncVideo.videoWidth = 3840;
+syncVideo.duration = 3600;
+const frameCallbacks = new Map();
+syncVideo.requestVideoFrameCallback = callback => { frameCallbacks.set(++nextFrame, callback); return nextFrame; };
+syncVideo.cancelVideoFrameCallback = id => frameCallbacks.delete(id);
+function videoSample(position, lag, displayDelay = 0) {
+  syncVideo.currentTime = position;
+  syncClock += 1000;
+  syncPlayer.runInterval(1000);
+  for (const [id, callback] of [...frameCallbacks]) {
+    frameCallbacks.delete(id);
+    callback(syncClock, { mediaTime: position - lag, expectedDisplayTime: syncClock - displayDelay });
+  }
+  return syncVideo.currentTime;
+}
+assert.equal(videoSample(100, 0.6), 100);
+assert.equal(videoSample(101, 0.02), 101, 'An aligned frame resets the persistent-lag test');
+assert.equal(videoSample(102, 0.9, 300), 102, 'A delayed JavaScript callback cannot count as video lag');
+assert.equal(videoSample(103, 0.6), 103);
+assert.equal(videoSample(104, 0.6), 104);
+assert.equal(videoSample(105, 0.6), 105, 'A seek outside the existing buffer is never automatic');
+syncVideo.buffered = { length: 1, start: () => 0, end: () => 200 };
+assert.ok(Math.abs(videoSample(106, 0.65) - 105.85) < 1e-6, 'Sustained frame lag is corrected in the existing buffer');
+const syncLoads = syncVideo.loadCalls;
+assert.equal(videoSample(107, 0.8), 107);
+assert.equal(videoSample(108, 0.8), 108);
+assert.equal(videoSample(109, 0.8), 109, 'Recovery cooldown prevents repeated playback interruptions');
+assert.equal(syncVideo.loadCalls, syncLoads, 'Resynchronization preserves the source and media engine');
+syncClock += 10000;
+assert.equal(videoSample(119, 0.8), 119);
+assert.equal(videoSample(120, 0.8), 120);
+videoSample(121, 0.8);
+const syncRemux = new URL(syncVideo.src, 'http://localhost');
+assert.equal(syncRemux.pathname, '/api/transcode');
+assert.equal(syncRemux.searchParams.get('syncAudio'), '1', 'Recurring lag enables audio-timestamp correction');
+assert.equal(syncRemux.searchParams.get('start'), '121', 'A compatible stream resumes at the absolute playback position');
+assert.equal(syncRemux.searchParams.get('reencode'), null, 'Audio synchronization preserves the original video');
+syncVideo.listeners.error();
+assert.equal(syncVideo.src, '/video.mp4', 'A failed synchronization stream restores the original playback route');
+const manualPlayer = createPlayer();
+const manualVideo = manualPlayer.cast('/video.mp4');
+manualVideo.readyState = 4; manualVideo.videoWidth = 3840;
+manualVideo.duration = 3600; manualVideo.currentTime = 109;
+manualPlayer.elements.get('btnResyncVideo').listeners.click();
+const manualSync = new URL(manualVideo.src, 'http://localhost');
+assert.equal(manualSync.searchParams.get('syncAudio'), '1', 'The manual synchronization button calibrates audio on the first click');
+assert.equal(manualSync.searchParams.get('start'), '109', 'The manual synchronization button preserves the current position');
+const selectedCompatible = createPlayer().cast('/video.mp4', 'transcode');
+assert.equal(new URL(selectedCompatible.src, 'http://localhost').searchParams.get('syncAudio'), '1', 'Selecting compatible playback also calibrates audio');
+syncPlayer.cast('/live.m3u8', 'auto', 'video', { sessionId: 2, metadata: { isLive: true } });
+assert.equal(syncPlayer.elements.get('btnResyncVideo').hidden, true);
+assert.equal(videoSample(110, 1.2), 110, 'Live playback does not seek to resynchronize');
+console.log('PASS: bounded resync, timestamp-corrected fallback for recurring lag, and safe restoration on stream errors');
+
+async function testAudioClockProbe() {
+  const requests = [];
+  const player = createPlayer({ fetch(url, { signal } = {}) {
+    return new Promise(resolve => {
+      if (url.startsWith('/api/media/audio-clock?')) requests.push({ url, signal, resolve });
+    });
+  } });
+  function cast(url, sessionId) {
+    const video = player.cast(url, 'auto', 'video', { sessionId, metadata: { mimeType: 'video/mp4' } });
+    Object.assign(video, { readyState: 4, videoWidth: 3840, duration: 3600, currentTime: 820.5 });
+    player.runInterval(1000);
+    return video;
+  }
+  cast('/previous.mp4', 10);
+  const video = cast('/current.mp4', 11);
+  assert.equal(requests[0].signal.aborted, true);
+  requests[0].resolve({ ok: true, json: async () => ({ needsSync: true }) });
+  await new Promise(resolve => setImmediate(resolve));
+  player.runInterval(1000);
+  assert.equal(video.src, '/current.mp4', 'A late clock scan cannot replace new playback');
+  assert.equal(requests.length, 2, 'Each source is scanned once');
+  assert.ok(requests[1].url.endsWith('sessionId=11'));
+  requests[1].resolve({ ok: true, json: async () => ({ needsSync: true }) });
+  await new Promise(resolve => setImmediate(resolve));
+  video.seeking = true;
+  player.runInterval(1000);
+  assert.equal(video.src, '/current.mp4', 'An in-progress seek finishes before switching playback');
+  video.seeking = false;
+  player.runInterval(1000);
+  const calibrated = new URL(video.src, 'http://localhost');
+  assert.equal(calibrated.searchParams.get('syncAudio'), '1');
+  assert.equal(calibrated.searchParams.get('start'), '820.5');
+  assert.equal(calibrated.searchParams.get('reencode'), null);
+  console.log('PASS: a timestamp scan proactively calibrates the current source without waiting for dropped frames');
+}
+testAudioClockProbe().catch(error => { console.error(error); process.exitCode = 1; });
+
 fpsVideo.readyState = 4; fpsVideo.videoWidth = 3840; fpsVideo.videoHeight = 1608; fpsVideo.listeners.playing();
 const resolutionTelemetry = fpsPlayer.sent.filter(message => message.type === 'player-telemetry').at(-1).data;
 assert.equal(resolutionTelemetry.videoWidth, 3840); assert.equal(resolutionTelemetry.videoHeight, 1608);

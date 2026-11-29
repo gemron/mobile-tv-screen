@@ -13,7 +13,7 @@
 
 [下载安装包](https://github.com/gemron/mobile-tv-screen/releases/latest) · [使用指南](#快速开始) · [常见问题](#常见问题) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/gemron/mobile-tv-screen/issues)
 
-当前版本 **1.5.5**（2026-11-29）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.5.5)
+当前版本 **1.5.6**（2026-11-29）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.5.6)
 
 </div>
 

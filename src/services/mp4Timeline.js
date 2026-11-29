@@ -116,4 +116,79 @@ class Mp4Timeline {
     return video&&audio?intersect(video.ranges,audio.ranges):(video||audio)?.ranges.map(([a,b])=>[Math.max(0,a),b])||[];
   }
 }
-module.exports={Mp4Timeline};
+
+function hasAacClockGaps(movie) {
+  let firstAudio;
+  boxes(movie, (kind, body) => {
+    if (kind !== 'trak' || firstAudio) return;
+    let handler, scale, descriptions, timing;
+    boxes(body, (type, media) => {
+      if (type !== 'mdia') return;
+      boxes(media, (name, box) => {
+        if (name === 'hdlr' && box.length >= 12) handler = box.toString('ascii', 8, 12);
+        if (name === 'mdhd' && box.length >= 24) scale = box.readUInt32BE(box[0] === 1 ? 20 : 12);
+        if (name === 'minf') boxes(box, (name, table) => {
+          if (name !== 'stbl') return;
+          boxes(table, (name, entry) => {
+            if (name === 'stsd') descriptions = entry;
+            if (name === 'stts') timing = entry;
+          });
+        });
+      });
+    });
+    if (handler === 'soun') firstAudio = { scale, descriptions, timing };
+  });
+  const { scale, descriptions, timing } = firstAudio || {};
+  if (!scale || descriptions?.toString('ascii', 12, 16) !== 'mp4a' || !timing || timing.length < 24) return false;
+  const entries = timing.readUInt32BE(4);
+  if (entries > 65536 || 8 + entries * 8 > timing.length) return false;
+  // AAC uses a fixed decoded frame cadence. Match that cadence in the sample
+  // table, then count packets whose timestamp interval contains extra silence.
+  const durations = new Map();
+  let frames = 0, ticks = 0, cadence = 0, mostFrames = 0;
+  for (let at = 8; at < 8 + entries * 8; at += 8) {
+    const count = timing.readUInt32BE(at), duration = timing.readUInt32BE(at + 4);
+    if (!count || !duration) return false;
+    frames += count;
+    ticks += count * duration;
+    if (!Number.isSafeInteger(ticks) || ticks / scale > 604800) return false;
+    const matching = (durations.get(duration) || 0) + count;
+    durations.set(duration, matching);
+    if (matching > mostFrames) { cadence = duration; mostFrames = matching; }
+  }
+  if (mostFrames < frames * 0.9 || cadence / scale < 0.008 || cadence / scale > 0.07) return false;
+  let gaps = 0, gapTicks = 0;
+  for (const [duration, count] of durations) {
+    const gap = (duration - cadence) / scale;
+    if (gap < 0.02 || gap > 0.5) continue;
+    gaps += count;
+    gapTicks += (duration - cadence) * count;
+  }
+  return gaps >= 2 && gapTicks >= Math.max(0.15 * scale, 0.002 * ticks);
+}
+
+async function mp4NeedsAudioSync(readRange) {
+  let offset = 0;
+  // MP4 often puts its sample tables after a multi-gigabyte mdat. Jump over
+  // payload boxes and cap the metadata download even for malformed files.
+  for (let box = 0; box < 12; box++) {
+    const { buffer, total } = await readRange(offset, 16);
+    if (buffer.length < 8) return false;
+    const size32 = buffer.readUInt32BE(0);
+    const header = size32 === 1 ? 16 : 8;
+    if (buffer.length < header) return false;
+    const size = size32 === 1 ? Number(buffer.readBigUInt64BE(8)) : size32 || total - offset;
+    if (!Number.isSafeInteger(size) || size < header || size > total - offset) return false;
+    const kind = buffer.toString('ascii', 4, 8);
+    if (kind === 'moov') {
+      if (size <= header || size > 12 * 1024 * 1024) return false;
+      const movie = await readRange(offset + header, size - header);
+      return movie.total === total && movie.buffer.length === size - header && hasAacClockGaps(movie.buffer);
+    }
+    offset += size;
+    if (offset + 8 > total) return false;
+  }
+  return false;
+}
+
+module.exports = { Mp4Timeline, mp4NeedsAudioSync };

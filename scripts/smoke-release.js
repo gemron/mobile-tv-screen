@@ -229,8 +229,14 @@ async function main() {
       mediaState = await evaluate('({width:tvVideo.videoWidth,time:tvVideo.currentTime,frames:tvVideo.getVideoPlaybackQuality().totalVideoFrames,paused:tvVideo.paused,sandboxed:typeof require === "undefined",source:tvVideo.currentSrc,readyState:tvVideo.readyState,error:tvVideo.error?.message})');
       return mediaState?.width && mediaState.time > 0.5 && mediaState.frames > 2 && !mediaState.paused && mediaState.sandboxed;
     }).catch(error => { throw new Error(error.message + ': ' + JSON.stringify(mediaState)); });
+    console.log('PASS: packaged sandboxed Electron window decodes and plays local video');
+    const beforeSync = await evaluate('window.MobileTVPlaybackPosition()');
+    assert.equal(await evaluate('document.getElementById("btnResyncVideo").hidden'), false);
+    await evaluate('document.getElementById("btnResyncVideo").click()');
+    await until(() => evaluate('tvVideo.currentSrc.includes("syncAudio=1") && tvVideo.videoWidth > 0 && tvVideo.currentTime > 0.1 && !tvVideo.paused'));
+    assert.ok(await evaluate('window.MobileTVPlaybackPosition()') >= beforeSync - 0.05, 'Audio calibration preserves the playback position');
+    console.log('PASS: packaged playback settings restart compatible playback with audio timestamp calibration');
   } finally { inspect.close(); }
-  console.log('PASS: packaged sandboxed Electron window decodes and plays local video');
   execFileSync(executable, ['--quit', '--port', String(port)], { env, windowsHide: true, cwd: sandbox, timeout: 10000 });
   await until(async () => child.exitCode !== null, 10000);
   assert.equal(child.exitCode, 0);
