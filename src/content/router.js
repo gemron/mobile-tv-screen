@@ -44,14 +44,14 @@ function createLibraryRouter(options) {
     return library.list(req.query.site, { id: String(req.query.category || ''), page: req.query.page, keyword: String(req.query.keyword || ''),filters }, req.query.refresh === '1');
   }));
   router.get('/detail', task(req => library.detail(req.query.site, req.query.id, req.query.refresh === '1')));
-  router.get('/search/all', task(req => library.searchAll(req.query.keyword)));
+  router.get('/search/all', task(req => library.searchAll(req.query.keyword, { scope: req.query.scope })));
   router.get('/search/stream', async (req, res) => {
     const controller = new AbortController(), abort = () => controller.abort();
     res.on('close', abort);
     res.set({ 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
     res.flushHeaders();
     const send = value => { if (!res.destroyed && !controller.signal.aborted) { if (res.writableLength > 1024 * 1024) { controller.abort(); res.end(); } else res.write('data: ' + JSON.stringify(value) + '\n\n'); } };
-    try { await library.searchAll(req.query.keyword, { signal: controller.signal, onProgress: send }); }
+    try { await library.searchAll(req.query.keyword, { scope: req.query.scope, signal: controller.signal, onProgress: send }); }
     catch (error) { if (!controller.signal.aborted) send({ done: true, error: error.message }); }
     finally { res.off('close', abort); if (!res.destroyed) res.end(); }
   });

@@ -1,4 +1,4 @@
-name: Build and publish Windows release
+name: Build and publish Windows and npm releases
 
 on:
   push:
@@ -47,6 +47,10 @@ jobs:
       - run: npm run test:release -- --zip
       - run: npm run test:installer
       - run: npm run test:installer -- --online
+      - run: npm run build:npm
+      - name: Validate npm packages without publishing
+        if: github.event_name == 'workflow_dispatch'
+        run: npm run publish:npm -- --dry-run
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MobileTV-windows-x64
@@ -57,6 +61,12 @@ jobs:
             dist/*-Setup-x64.exe
             dist/*.sha256
             dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: MobileTV-npm
+          compression-level: 0
+          if-no-files-found: error
+          path: dist/npm/
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
@@ -98,3 +108,30 @@ jobs:
           fi
           gh release create "$GITHUB_REF_NAME" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
             --verify-tag --title "MobileTV $version" "${notes[@]}"
+
+  publish_npm:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && github.repository == 'gemron/mobile-tv-screen'
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: mobiletv-npm-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.14.0
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: MobileTV-npm
+          path: dist/npm
+      - name: Publish npm packages with Trusted Publishing
+        run: npm run publish:npm

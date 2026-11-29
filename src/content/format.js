@@ -1,12 +1,16 @@
-const { parse, printParseErrorCode } = require('jsonc-parser');
-
 const MAX_DOCUMENT = 8 * 1024 * 1024;
 
 function json(text) {
+  const { parse, printParseErrorCode } = require('jsonc-parser');
   const errors = [];
   const result = parse(String(text).replace(/^\uFEFF/, ''), errors, { allowTrailingComma: true, disallowComments: false });
   if (errors.length) throw new Error(`配置格式错误：${printParseErrorCode(errors[0].error)}（位置 ${errors[0].offset}）`);
   return result;
+}
+
+// Only load the parser when a source returns markup to parse.
+function loadMarkup(text, options) {
+  return require('cheerio').load(text, options);
 }
 
 function decodeDocument(input) {
@@ -77,4 +81,4 @@ function cleanHeaders(value = {}) {
   return result;
 }
 
-module.exports = { json, decodeDocument, decodeFtyExtension, decodeFtyValue, rc4, webUrl, cleanHeaders, MAX_DOCUMENT };
+module.exports = { json, loadMarkup, decodeDocument, decodeFtyExtension, decodeFtyValue, rc4, webUrl, cleanHeaders, MAX_DOCUMENT };

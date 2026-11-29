@@ -187,21 +187,45 @@ async function main() {
   const inspect = new WebSocket(player.webSocketDebuggerUrl);
   try {
     await new Promise((resolve, reject) => { inspect.onopen = resolve; inspect.onerror = reject; });
-    inspect.send(JSON.stringify({ id: 1, method: 'Runtime.enable' }));
-    const playing = (await request('/api/cast/test', { method: 'POST' })).ok;
-    assert.ok(playing);
-    let sequence = 1, mediaState;
-    await until(async () => {
+    let sequence = 0;
+    function evaluate(expression) {
       const id = ++sequence;
-      const result = new Promise(resolve => {
+      return new Promise((resolve, reject) => {
         const onMessage = event => {
           const message = JSON.parse(event.data);
-          if (message.id === id) { inspect.removeEventListener('message', onMessage); resolve(message.result?.result?.value); }
+          if (message.id !== id) return;
+          inspect.removeEventListener('message', onMessage);
+          if (message.error || message.result?.exceptionDetails) {
+            reject(new Error(JSON.stringify(message.error || message.result.exceptionDetails)));
+          } else {
+            resolve(message.result?.result?.value);
+          }
         };
         inspect.addEventListener('message', onMessage);
+        inspect.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }));
       });
-      inspect.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression: '({width:tvVideo.videoWidth,time:tvVideo.currentTime,frames:tvVideo.getVideoPlaybackQuality().totalVideoFrames,paused:tvVideo.paused,sandboxed:typeof require === "undefined",source:tvVideo.currentSrc,readyState:tvVideo.readyState,error:tvVideo.error?.message})', returnByValue: true } }));
-      mediaState = await result;
+    }
+    const update = await evaluate('window.mobileTVUpdates.request("status")');
+    assert.equal(update.currentVersion, latest.version);
+    assert.equal(update.phase, 'idle', 'No release request before checking for updates');
+    assert.equal(update.kind, fs.readdirSync(release).some(name => /^unins\d+\.exe$/i.test(name)) ? 'installed' : 'portable');
+    await evaluate('document.getElementById("btnSettings").click()');
+    await until(() => evaluate('!document.getElementById("desktopUpdates").hidden'));
+    assert.equal(await evaluate('document.getElementById("updateVersion").textContent'), '当前版本 v' + latest.version);
+    if (process.argv.includes('--check-updates')) {
+      await evaluate('document.getElementById("btnUpdateAction").click()');
+      await until(() => evaluate('!document.getElementById("btnUpdateAction").disabled'));
+      const checked = await evaluate('window.mobileTVUpdates.request("status")');
+      assert.ok(['current', 'available'].includes(checked.phase), checked.error);
+      console.log('PASS: packaged update button checks GitHub Releases (' + checked.phase + ')');
+    }
+    await evaluate('document.getElementById("btnCloseSettings").click()');
+    console.log('PASS: packaged settings show the launcher version and Windows update mode');
+    const playing = (await request('/api/cast/test', { method: 'POST' })).ok;
+    assert.ok(playing);
+    let mediaState;
+    await until(async () => {
+      mediaState = await evaluate('({width:tvVideo.videoWidth,time:tvVideo.currentTime,frames:tvVideo.getVideoPlaybackQuality().totalVideoFrames,paused:tvVideo.paused,sandboxed:typeof require === "undefined",source:tvVideo.currentSrc,readyState:tvVideo.readyState,error:tvVideo.error?.message})');
       return mediaState?.width && mediaState.time > 0.5 && mediaState.frames > 2 && !mediaState.paused && mediaState.sandboxed;
     }).catch(error => { throw new Error(error.message + ': ' + JSON.stringify(mediaState)); });
   } finally { inspect.close(); }

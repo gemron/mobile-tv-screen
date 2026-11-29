@@ -1,7 +1,6 @@
 const dgram = require('dgram');
 const http = require('http');
 const crypto = require('crypto');
-const { XMLParser } = require('fast-xml-parser');
 const express = require('express');
 const castState = require('../services/castState');
 const { getLanInterfaces, getPrimaryLanIp, formatDlnaTime, parseDlnaTime } = require('../utils/network');
@@ -9,12 +8,19 @@ const { getLanInterfaces, getPrimaryLanIp, formatDlnaTime, parseDlnaTime } = req
 const SSDP_ADDR = '239.255.255.250';
 const SSDP_PORT = 1900;
 
-const xmlParser = new XMLParser({
-  ignoreAttributes: false,
-  attributeNamePrefix: '@_',
-  removeNSPrefix: true,
-  trimValues: true,
-});
+let xmlParser;
+function parseXml(source) {
+  if (!xmlParser) {
+    const { XMLParser } = require('fast-xml-parser');
+    xmlParser = new XMLParser({
+      ignoreAttributes: false,
+      attributeNamePrefix: '@_',
+      removeNSPrefix: true,
+      trimValues: true,
+    });
+  }
+  return xmlParser.parse(source);
+}
 
 function escapeXml(str) {
   return String(str ?? '')
@@ -68,7 +74,7 @@ function parseDidlMetadata(rawMeta) {
 
   try {
     const decoded = rawMeta.includes('&lt;') ? unescapeXml(rawMeta) : rawMeta;
-    const parsed = xmlParser.parse(decoded);
+    const parsed = parseXml(decoded);
     const didl = parsed['DIDL-Lite'] || parsed;
     const item = Array.isArray(didl?.item) ? didl.item[0] : didl?.item || didl?.container;
     if (!item) return result;
@@ -559,7 +565,7 @@ class DlnaService {
     const serviceType = 'urn:schemas-upnp-org:service:AVTransport:1';
     let parsed;
     try {
-      parsed = xmlParser.parse(req.body || '');
+      parsed = parseXml(req.body || '');
     } catch {
       res.status(400).set('Content-Type', 'text/xml; charset="utf-8"').send(buildSoapFault(402, 'Invalid XML'));
       return;
@@ -714,7 +720,7 @@ class DlnaService {
     const serviceType = 'urn:schemas-upnp-org:service:RenderingControl:1';
     let parsed;
     try {
-      parsed = xmlParser.parse(req.body || '');
+      parsed = parseXml(req.body || '');
     } catch {
       res.status(400).set('Content-Type', 'text/xml; charset="utf-8"').send(buildSoapFault(402, 'Invalid XML'));
       return;
@@ -765,7 +771,7 @@ class DlnaService {
     const serviceType = 'urn:schemas-upnp-org:service:ConnectionManager:1';
     let parsed;
     try {
-      parsed = xmlParser.parse(req.body || '');
+      parsed = parseXml(req.body || '');
     } catch {
       res.status(400).set('Content-Type', 'text/xml; charset="utf-8"').send(buildSoapFault(402, 'Invalid XML'));
       return;

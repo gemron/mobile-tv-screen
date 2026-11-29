@@ -22,7 +22,7 @@ class SourceBrowser {
       const stored = JSON.parse(fs.readFileSync(this.sessionsFile, 'utf8'));
       if (stored && typeof stored === 'object' && !Array.isArray(stored)) this.sessions = stored;
     } catch {}
-    this.pending = new Map(); this.sequence = 0; this.queue = Promise.resolve(); this.closed = false;
+    this.pending = new Map(); this.sequence = 0; this.queue = Promise.resolve(); this.closed = false; this.verifiedTabs = new Map();
   }
   persistSessions() {
     const entries = Object.entries(this.sessions)
@@ -144,7 +144,161 @@ class SourceBrowser {
   }
   command(method,params={},sessionId){return new Promise((resolve,reject)=>{const socket=this.socket;if(socket?.readyState!==WebSocket.OPEN){reject(new Error('站点浏览器未连接'));return;}const id=++this.sequence,timer=setTimeout(()=>{this.pending.delete(id);reject(new Error('站点浏览器请求超时'));},12000);this.pending.set(id,{resolve,reject,timer,method,socket});socket.send(JSON.stringify({id,method,params,...(sessionId?{sessionId}:{})}));});}
   async cookies(url){if(this.socket?.readyState!==WebSocket.OPEN)return '';const result=await this.command('Storage.getCookies'),target=new URL(url),host=target.hostname;return (result.cookies||[]).filter(c=>{const domain=c.domain.replace(/^\./,''),path=c.path||'/';return (host===domain||(c.domain.startsWith('.')&&host.endsWith('.'+domain)))&&(!c.secure||target.protocol==='https:')&&(!c.expires||c.expires<0||c.expires>Date.now()/1000)&&(target.pathname===path||target.pathname.startsWith(path.endsWith('/')?path:path+'/'));}).map(c=>c.name+'='+c.value).join('; ');}
-  async open(address){await this.start(true);await this.command('Target.createTarget',{url:webUrl(address)});return {opened:true};}
+  async open(address){
+    const url=webUrl(address),origin=new URL(url).origin;
+    await this.start(true);
+    let targetId='';
+    try{
+      const targets=await this.command('Target.getTargets');
+      const existing=(targets.targetInfos||[]).find(t=>t.type==='page'&&t.url&&t.url.startsWith(origin+'/'));
+      if(existing){
+        targetId=existing.targetId;
+        const {sessionId}=await this.command('Target.attachToTarget',{targetId,flatten:true});
+        try{
+          await this.command('Page.bringToFront',{},sessionId).catch(()=>{});
+          if(existing.url.split('#')[0]!==url.split('#')[0])await this.command('Page.navigate',{url},sessionId);
+        }finally{await this.command('Target.detachFromTarget',{sessionId}).catch(()=>{});}
+      }
+    }catch{}
+    if(!targetId)({targetId}=await this.command('Target.createTarget',{url}));
+    this.openedPage={url,origin,targetId};
+    this.verifiedTabs.set(origin,targetId);
+    return {opened:true};
+  }
+  samePageUrl(actual,expected){
+    try{
+      const a=new URL(actual),b=new URL(expected);
+      if(a.origin!==b.origin)return false;
+      const cleanPath=p=>p==='/index.html'||p==='/index.php'?'/':p;
+      if(cleanPath(a.pathname)!==cleanPath(b.pathname))return false;
+      const stripCf=u=>{const copy=new URL(u.href),p=copy.searchParams;for(const k of [...p.keys()])if(/^__cf_chl_/i.test(k))p.delete(k);p.sort();return p.toString();};
+      return stripCf(a)===stripCf(b);
+    }catch{return false;}
+  }
+  async findVisibleTab(origin){
+    if(!this.visible||this.socket?.readyState!==WebSocket.OPEN)return '';
+    const known=this.verifiedTabs.get(origin);
+    try{
+      const targets=await this.command('Target.getTargets');
+      const pages=(targets.targetInfos||[]).filter(t=>t.type==='page');
+      if(known&&pages.some(t=>t.targetId===known))return known;
+      const match=pages.find(t=>{try{return new URL(t.url).origin===origin;}catch{return false;}});
+      if(match){this.verifiedTabs.set(origin,match.targetId);return match.targetId;}
+    }catch{}
+    if(known)this.verifiedTabs.delete(origin);
+    return '';
+  }
+  async readOpenedPage(address, signal) {
+    const page = this.openedPage;
+    if (!page || !this.samePageUrl(page.url, address) || this.socket?.readyState !== WebSocket.OPEN) return null;
+    signal?.throwIfAborted();
+    let session, state;
+    try {
+      ({sessionId: session} = await this.command('Target.attachToTarget', {targetId: page.targetId, flatten: true}));
+      const {result} = await this.command('Runtime.evaluate', {
+        expression: `(() => {
+          if (document.readyState !== 'complete') return null;
+          const html = document.documentElement.outerHTML;
+          return html.length <= 4 * 1024 * 1024 ? { href: location.href, html } : null;
+        })()`,
+        returnByValue: true,
+      }, session);
+      state = result.value;
+    } catch {
+      signal?.throwIfAborted();
+      return null;
+    } finally {
+      if (session) await this.command('Target.detachFromTarget', {sessionId: session}).catch(() => {});
+    }
+    signal?.throwIfAborted();
+    if (!state?.html || this.openedPage !== page) return null;
+    if (!this.samePageUrl(state.href, address)) return null;
+    try {
+      assertSourceAccess(state.html, {url: address});
+    } catch (error) {
+      if (error.status === 428) {
+        error.message = '验证窗口尚未通过人机验证，请在弹出的浏览器中完成验证并等待站点页面正常加载后，再点击“重试”';
+      }
+      throw error;
+    }
+    const cookie = await this.cookies(state.href).catch(() => '');
+    if (cookie) this.saveSession(state.href, cookie, this.browserUserAgent);
+    this.verifiedTabs.set(new URL(address).origin, page.targetId);
+    this.openedPage = null;
+    return {text: state.html, url: state.href || address, cookie, userAgent: this.browserUserAgent};
+  }
+  async fetchInVerifiedTab(address, signal) {
+    const url = webUrl(address), origin = new URL(url).origin;
+    const targetId = await this.findVisibleTab(origin);
+    if (!targetId) return null;
+    signal?.throwIfAborted();
+    let session, value;
+    try {
+      ({sessionId: session} = await this.command('Target.attachToTarget', {targetId, flatten: true}));
+      const {result} = await this.command('Runtime.evaluate', {
+        expression: `(async () => {
+          if (location.origin !== ${JSON.stringify(origin)}) return { wrongOrigin: true };
+          const currentHtml = (document.documentElement?.outerHTML || '').slice(0, 16384);
+          return { currentHref: location.href, ready: document.readyState, currentHtml };
+        })()`,
+        returnByValue: true,
+        awaitPromise: true,
+      }, session);
+      const tabState = result?.value;
+      if (!tabState || tabState.wrongOrigin) return null;
+      if (tabState.ready !== 'complete') return null;
+      try {
+        assertSourceAccess(tabState.currentHtml, {url});
+      } catch (error) {
+        if (error.status === 428) {
+          error.message = '验证窗口尚未通过人机验证，请在弹出的浏览器中完成验证并等待站点页面正常加载后，再点击“重试”';
+        }
+        throw error;
+      }
+      const fetched = await this.command('Runtime.evaluate', {
+        expression: `(async () => {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 12000);
+          try {
+            const resp = await fetch(${JSON.stringify(url)}, { credentials: 'include', signal: controller.signal });
+            const text = await resp.text();
+            if (text.length > 4 * 1024 * 1024) return { error: '站点页面超过 4 MiB 限制' };
+            return {
+              status: resp.status,
+              url: resp.url || ${JSON.stringify(url)},
+              contentType: resp.headers.get('content-type') || '',
+              cfMitigated: resp.headers.get('cf-mitigated') || '',
+              text
+            };
+          } catch (e) {
+            return { error: String(e?.message || e) };
+          } finally { clearTimeout(timer); }
+        })()`,
+        returnByValue: true,
+        awaitPromise: true,
+      }, session);
+      value = fetched?.result?.value;
+    } catch (error) {
+      if (error.status === 428 || error.code === 'SOURCE_REGION_BLOCKED') throw error;
+      signal?.throwIfAborted();
+      return null;
+    } finally {
+      if (session) await this.command('Target.detachFromTarget', {sessionId: session}).catch(() => {});
+    }
+    signal?.throwIfAborted();
+    if (!value || value.error) return null;
+    const headers = {'content-type': value.contentType || 'text/html', ...(value.cfMitigated ? {'cf-mitigated': value.cfMitigated} : {})};
+    try {
+      assertSourceAccess(value.text, {status: value.status, headers, url: value.url || url});
+    } catch (error) {
+      if (error.status === 428) this.verifiedTabs.delete(origin);
+      throw error;
+    }
+    if (value.status < 200 || value.status >= 300) throw new Error(`远端接口返回 HTTP ${value.status}`);
+    const cookie = await this.cookies(value.url || url).catch(() => '');
+    if (cookie) this.saveSession(value.url || url, cookie, this.browserUserAgent);
+    return {text: value.text, body: Buffer.from(value.text), url: value.url || url, headers, cookie, userAgent: this.browserUserAgent};
+  }
   async clearLogin(addresses){
     await this.start();const hosts=addresses.map(address=>new URL(address).hostname),matches=host=>hosts.some(root=>host===root||host.endsWith('.'+root));
     const targets=await this.command('Target.getTargets');

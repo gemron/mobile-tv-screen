@@ -1,7 +1,5 @@
 const http = require('http');
 const express = require('express');
-const plist = require('plist');
-const bplistParser = require('bplist-parser');
 const castState = require('../services/castState');
 const { getPrimaryLanIp } = require('../utils/network');
 
@@ -21,7 +19,7 @@ function parseAirplayPayload(buf, contentType = '') {
   // Binary plist magic header check ("bplist00")
   if (ct.includes('binary-plist') || buf.slice(0, 6).toString('ascii') === 'bplist') {
     try {
-      const parsed = bplistParser.parseBuffer(buf);
+      const parsed = require('bplist-parser').parseBuffer(buf);
       return Array.isArray(parsed) && parsed[0] && typeof parsed[0] === 'object' ? parsed[0] : {};
     } catch {
       return {};
@@ -34,7 +32,7 @@ function parseAirplayPayload(buf, contentType = '') {
   // XML Plist
   if (ct.includes('xml') || text.startsWith('<?xml') || text.startsWith('<plist')) {
     try {
-      const parsed = plist.parse(text);
+      const parsed = require('plist').parse(text);
       return parsed && typeof parsed === 'object' ? parsed : {};
     } catch {
       return {};
@@ -244,7 +242,7 @@ class AirPlayService {
   _sendPlaybackEvent(state) {
     const session = this.playbackSession;
     if (!session || (session.category === 'photo' && state !== 'stopped')) return;
-    const body = plist.build({ category: session.category, sessionID: session.castSessionId, state });
+    const body = require('plist').build({ category: session.category, sessionID: session.castSessionId, state });
     for (const [socket, channel] of this.reverseSockets) {
       const matches = session.sessionId ? channel.sessionId === session.sessionId : channel.clientIp === session.clientIp;
       const eventKey = `${session.castSessionId}:${state}`;
@@ -286,7 +284,7 @@ class AirPlayService {
       const { mac, deviceName } = this.getIdentity();
       const clientIp = (req.ip || '').replace('::ffff:', '');
       castState.addLog('AirPlay', `收到 ${req.path} 请求`, { clientIp });
-      const xml = plist.build({
+      const xml = require('plist').build({
         deviceid: mac,
         features: AIRPLAY_FEATURES,
         model: 'AppleTV3,2',
@@ -398,7 +396,7 @@ class AirPlayService {
         seekableTimeRanges: duration > 0 ? [{ duration, start: 0 }] : [],
       };
       res.set('Content-Type', 'text/x-apple-plist+xml');
-      res.send(plist.build(info));
+      res.send(require('plist').build(info));
     });
 
     // Photo casting from iOS Photos app

@@ -1,6 +1,5 @@
 const {resource}=require('./http');
-const {json,cleanHeaders,webUrl}=require('./format');
-const cheerio=require('cheerio');
+const {json,cleanHeaders,webUrl,loadMarkup}=require('./format');
 
 const number=value=>/^\d{1,20}$/.test(String(value||''))?String(value):'';
 const flag=value=>value===true||value===1||value==='1'||value==='true';
@@ -60,7 +59,7 @@ function createBilibiliResolver({getSite=()=>({}),apiBase='https://api.bilibili.
   };
   resolve.danmaku=async(cid,signal)=>{
     if(!number(cid))throw new Error('弹幕编号无效');const cached=comments.get(String(cid));if(cached&&cached.expires>Date.now())return cached.items;
-    const xml=(await resource(new URL(cid+'.xml',commentBase).href,{headers:{referer:'https://www.bilibili.com/'},signal,limit:4*1024*1024,timeout:10000})).text,$=cheerio.load(xml,{xmlMode:true}),items=[];
+    const xml=(await resource(new URL(cid+'.xml',commentBase).href,{headers:{referer:'https://www.bilibili.com/'},signal,limit:4*1024*1024,timeout:10000})).text,$=loadMarkup(xml,{xmlMode:true}),items=[];
     $('d[p]').slice(0,5000).each((_,node)=>{const p=String($(node).attr('p')).split(','),time=Number(p[0]),mode=Number(p[1]),text=$(node).text().slice(0,160);if(Number.isFinite(time)&&time>=0&&text&&[1,4,5,6].includes(mode))items.push({time,mode,size:Math.max(16,Math.min(36,Number(p[2])||25)),color:(Number(p[3])>>>0)&0xffffff,text});});
     items.sort((a,b)=>a.time-b.time);comments.set(String(cid),{items,expires:Date.now()+15*60*1000});while(comments.size>4)comments.delete(comments.keys().next().value);return items;
   };

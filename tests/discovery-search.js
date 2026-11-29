@@ -13,8 +13,14 @@ async function run() {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'MobileTV discovery test '));
   let base, appServer, metadataCalls = 0, releaseSlow, slowClosed = false, browserCalls = 0;
   const seen = [], slowGate = new Promise(resolve => { releaseSlow = resolve; });
+  const sourceRequests = [];
   const origin = http.createServer(async (req, res) => {
     const url = new URL(req.url, base); seen.push(url); res.setHeader('Content-Type', 'application/json');
+    sourceRequests.push(req.headers);
+    if (url.pathname === '/verification-fixture') {
+      res.writeHead(403, { 'Content-Type': 'text/html' });
+      res.end('<title>Human Verification</title>'); return;
+    }
     if (url.pathname.startsWith('/metadata/')) {
       metadataCalls++; assert.equal(url.searchParams.get('apikey'), 'fixture');
       res.end(JSON.stringify({ start: Number(url.searchParams.get('start')), count: 20, total: 41, items: [{ id: '11', title: 'Discovery fixture', pic: { large: base + '/cover.png' }, rating: { value: 8.1 }, year: '2025' }] })); return;
@@ -41,6 +47,19 @@ async function run() {
     assert.equal(seen.at(-1).searchParams.get('tags'), 'Action,US,2025'); assert.equal(seen.at(-1).searchParams.get('sort'), 'S'); assert.equal(seen.at(-1).searchParams.get('start'), '20');
     await catalog.category(discovery, { id: 'movie_rank', filters: { collection: 'https://untrusted.test/' } }); assert.ok(seen.at(-1).pathname.endsWith('/subject_collection/movie_top250/items'), 'Rank identifiers are selected from supported collections');
     const cloudSite = catalog.describeSite({ key: 'cloud', api: 'csp_WoGGGuard', type: 3 }, base, 1);
+    const appSite = catalog.describeSite({ api: 'csp_WoGGGuard', ext: { siteUrl: base } }, base, 1);
+    appSite.cloud = {};
+    await catalog.category(appSite, { keyword: 'fixture' });
+    assert.equal(sourceRequests.at(-1)['user-agent'], 'MobileTV/' + require('../package.json').version);
+    const verifiedBrowser = { sessionFor: async () => ({ cookie: 'session=fixture', userAgent: 'FixtureBrowser/1' }) };
+    appSite.browser = verifiedBrowser;
+    await catalog.category(appSite, { keyword: 'fixture' });
+    assert.equal(sourceRequests.at(-1)['user-agent'], 'FixtureBrowser/1');
+    assert.equal(sourceRequests.at(-1).cookie, 'session=fixture');
+    const fixedSite = catalog.describeSite({ api: 'csp_Wogg', ext: { siteUrl: base, ua: 'FixtureApp/2' } }, base, 1);
+    fixedSite.browser = verifiedBrowser;
+    await assert.rejects(catalog.detail(fixedSite, base + '/verification-fixture'), { code: 'SOURCE_VERIFY_REQUIRED', verifyUrl: base + '/verification-fixture' });
+    assert.equal(sourceRequests.at(-1)['user-agent'], 'FixtureApp/2');
     assert.equal(canSearch(cloudSite), true); assert.equal(canSearch(discovery), false);
     assert.equal(canSearch({ supported: true, searchable: true, adapter: 'cloud-MyDrive' }), false, 'Private drive browsing is excluded from public search');
     assert.equal(canSearch({ supported: true, adapter: 'cloud-Push' }), false);
@@ -75,6 +94,11 @@ async function run() {
     streamController.abort(); await reader.cancel().catch(() => {});
     for (let attempt = 0; attempt < 50 && !slowClosed; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(slowClosed, true, 'Disconnecting the search stream cancels its upstream request');
+    releaseSlow();
+    const previousRequests = seen.length;
+    const scoped = await fetch('http://127.0.0.1:' + appServer.address().port + '/api/library/search/all?scope=api&keyword=fixture').then(r => r.json());
+    assert.deepEqual(scoped.list.map(item => item.siteKey), ['slow']);
+    assert.deepEqual(seen.slice(previousRequests).map(url => url.pathname), ['/slow'], 'API searches only contact subscribed catalog endpoints');
     await router.library.cached('cloud-cache',60000,async()=>({private:'fixture'}),true);await router.library.cached('public-cache',60000,async()=>({public:'fixture'}));
     let releaseCached;const cacheGate=new Promise(resolve=>{releaseCached=resolve;});const staleCached=router.library.cached('pending-cloud',60000,()=>cacheGate,true);
     const accountResponse=await fetch('http://127.0.0.1:'+appServer.address().port+'/api/library/accounts',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({provider:'quark',cookie:'fixture=changed'})});assert.equal(accountResponse.ok,true);

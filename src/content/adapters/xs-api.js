@@ -1,8 +1,7 @@
 const {resource,postJson}=require('../http');
-const {json,webUrl,cleanHeaders}=require('../format');
+const {json,webUrl,cleanHeaders,loadMarkup}=require('../format');
 const {resolvePage}=require('./websites');
 const {cards}=require('./xs-web');
-const cheerio=require('cheerio');
 const bases={SP360:'https://api.web.360kan.com/',Duboku:'https://api.dbokutv.com/',AppLY:'https://fly.daoran.tv/',Web1905:'https://www.1905.com/'};
 const array=v=>Array.isArray(v)?v:[];
 const classes=[['1','电影'],['2','电视剧'],['3','综艺'],['4','动漫']].map(([type_id,type_name])=>({type_id,type_name}));
@@ -42,7 +41,16 @@ async function list(site,{id='',page=1,keyword='',filters={}}={},signal){
     return {list:rows.map(v=>({vod_id:v.code,vod_name:v.name,vod_pic:'https://ottphoto.daoran.tv/HD/'+v.img,vod_remarks:v.publishTime})),page,pagecount:rows.length>=20?Number(page)+1:page};
   }
   const path=keyword?'/search/index-p-type-all-q-'+encodeURIComponent(keyword)+'.html':id||'/vod/list/';
-  const r=await resource(webUrl(path,site.api),{headers:site.headers,signal}),$=cheerio.load(r.text),items=cards($,'.grid .grid-box,.pic-pack-outer,.list-pic li,.mod-cover-list li,.search-list .movie-pic-list',r.url);
+  const targetUrl=webUrl(path,site.api);
+  let r=site.browser?.readOpenedPage?await site.browser.readOpenedPage(targetUrl,signal):null;
+  if(!r){
+    try{r=await resource(targetUrl,{headers:site.headers,signal});}
+    catch(error){
+      if(error.status===428&&site.browser?.fetchInVerifiedTab)r=await site.browser.fetchInVerifiedTab(targetUrl,signal);
+      if(!r)throw error;
+    }
+  }
+  const $=loadMarkup(r.text),items=cards($,'.grid .grid-box,.pic-pack-outer,.list-pic li,.mod-cover-list li,.search-list .movie-pic-list',r.url);
   if(!items.length)throw new Error('1905 片单未返回内容，可能需要更新片源');return {class:[{type_id:'/vod/list/',type_name:'电影'}],list:items,page,pagecount:items.length>=20?Number(page)+1:Number(page)};
 }
 async function detail(site,id,signal){
@@ -54,7 +62,7 @@ async function detail(site,id,signal){
     if(!lines.length)throw new Error('360 此影片暂无可用正版站点链接');return {vod_id:id,vod_name:d.title,vod_pic:d.cdncover||d.cover,vod_content:d.description,lines};
   }
   if(site.plugin==='AppLY'){const d=await ly(site,'album/res/list',{albumCode:id,cur:'1',project:'lyhxcx',pageSize:'2000',selectFlag:'0',userId:'yszyz'},signal),v=d.album||{};return {vod_id:id,vod_name:v.name,vod_pic:'https://ottphoto.daoran.tv/HD/'+v.img,vod_content:v.des,vod_actor:v.artistName,lines:[{name:'在线戏曲',episodes:array(d.pb?.dataList).map(e=>({name:e.name,id:e.code}))}]};}
-  const r=await resource(webUrl(id,site.api),{headers:site.headers,signal}),$=cheerio.load(r.text),links=[];$('a[href*="/vod/play/"]').slice(0,100).each((_,e)=>{const a=$(e);links.push({name:a.text().trim()||'正片',id:webUrl(a.attr('href'),r.url)});});
+  const r=await resource(webUrl(id,site.api),{headers:site.headers,signal}),$=loadMarkup(r.text),links=[];$('a[href*="/vod/play/"]').slice(0,100).each((_,e)=>{const a=$(e);links.push({name:a.text().trim()||'正片',id:webUrl(a.attr('href'),r.url)});});
   if(!links.length)links.push({name:'官方播放页',id:r.url});return {vod_id:id,vod_name:$('h1').first().text().trim()||'1905 电影',lines:[{name:'1905',episodes:links}]};
 }
 async function resolve(site,episode,signal){

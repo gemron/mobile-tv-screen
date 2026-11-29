@@ -113,13 +113,26 @@ class MediaTracks {
       const bytes = await this.input(state, bounded, input => childOutput('ffprobe', ['-v', 'error', '-nofind_stream_info', '-rw_timeout', '10000000', '-show_entries', 'format=duration:stream=index,codec_type,codec_name,channels,width,height,duration:stream_tags=language,title,handler_name:stream_disposition=default,forced', '-of', 'json', input], { signal: bounded, maxBytes: 1024 * 1024 }), { probe: true });
       let data; try { data = JSON.parse(bytes); } catch { throw failure('媒体轨道数据无效', 502); }
       const streams = (data.streams || []).filter(s => ['video', 'audio', 'subtitle'].includes(s.codec_type)).slice(0, 64);
-      const track = s => ({ index: Number(s.index), codec: String(s.codec_name || ''), language: String(s.tags?.language || 'und').slice(0, 30), title: String(s.tags?.title || '').slice(0, 200), channels: Number(s.channels) || 0, default: Boolean(s.disposition?.default), forced: Boolean(s.disposition?.forced) });
+      const track = s => ({ index: Number(s.index), codec: String(s.codec_name || ''), language: String(s.tags?.language || 'und').slice(0, 30), title: String(s.tags?.title || '').slice(0, 200), channels: Number(s.channels) || 0, ...(Number(s.width) > 0 && Number(s.height) > 0 ? { width: Number(s.width), height: Number(s.height) } : {}), default: Boolean(s.disposition?.default), forced: Boolean(s.disposition?.forced) });
       // MP4 exposes track durations before expensive packet analysis; MKV uses
       // the container duration. Neither requires decoding the movie to find EOF.
       const duration = Number(data.format?.duration) || Math.max(0, ...streams.filter(s => ['video', 'audio'].includes(s.codec_type)).map(s => Number(s.duration) || 0));
-      const result = { sessionId: state.sessionId, duration: Number.isFinite(duration) && duration > 0 && duration <= 604800 ? duration : 0, audio: streams.filter(s => s.codec_type === 'audio').map(track), subtitles: streams.filter(s => s.codec_type === 'subtitle').map(s => ({ ...track(s), kind: textCodecs.has(s.codec_name) ? 'text' : imageCodecs.has(s.codec_name) ? 'image' : 'unsupported' })) };
+      const primaryVideo = streams.find(s => s.codec_type === 'video' && Number(s.width) > 0 && Number(s.height) > 0);
+      const result = { sessionId: state.sessionId, duration: Number.isFinite(duration) && duration > 0 && duration <= 604800 ? duration : 0, ...(primaryVideo ? { video: { width: Number(primaryVideo.width), height: Number(primaryVideo.height) } } : {}), audio: streams.filter(s => s.codec_type === 'audio').map(track), subtitles: streams.filter(s => s.codec_type === 'subtitle').map(s => ({ ...track(s), kind: textCodecs.has(s.codec_name) ? 'text' : imageCodecs.has(s.codec_name) ? 'image' : 'unsupported' })) };
       this.cache.set(key, result); while (this.cache.size > 8) this.cache.delete(this.cache.keys().next().value); return result;
     });
+  }
+  cachedDimensions(sessionId, subtitleIndex) {
+    const prefix = Number(sessionId) + ':';
+    for (const [key, entry] of this.cache) {
+      if (!key.startsWith(prefix)) continue;
+      const sub = Array.isArray(entry.subtitles) ? entry.subtitles[Number(subtitleIndex)] : null;
+      return {
+        video: entry.video || null,
+        subtitle: sub && sub.width > 0 && sub.height > 0 ? { width: sub.width, height: sub.height } : null,
+      };
+    }
+    return null;
   }
   async subtitles(sessionId, index, position, signal, { exact = false } = {}) {
     const tracks = await this.list(sessionId, signal), selected = tracks.subtitles.find(t => t.index === Number(index));

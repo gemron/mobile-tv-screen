@@ -1,9 +1,7 @@
-const cheerio = require('cheerio');
 const { createHmac } = require('crypto');
 const { resource } = require('../http');
-const { json, webUrl, cleanHeaders } = require('../format');
+const { json, webUrl, cleanHeaders, loadMarkup } = require('../format');
 const { scriptObject } = require('../html-sites');
-const acorn = require('acorn');
 const { value: literalValue } = require('../literals');
 const UA='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const MOBILE_UA='Mozilla/5.0 (Linux; Android 12; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
@@ -19,14 +17,24 @@ function describe(raw,base){
 }
 async function page(site,path,signal){
   const address=webUrl(path,site.api);let r;
+  if(site.browser?.readOpenedPage){
+    const opened=await site.browser.readOpenedPage(address,signal);
+    if(opened){if(opened.cookie&&!site.cookieOverride)site.headers.cookie=opened.cookie;return {...opened,$:loadMarkup(opened.text)};}
+  }
   try{r=await resource(address,{headers:site.headers,signal,limit:4*1024*1024});}
   catch(error){
-    if(error.status===428||error.code==='SOURCE_REGION_BLOCKED'||!site.browser||!/403|503/.test(error.message))throw error;
-    r=await site.browser.run(address,{signal});
+    if(error.status===428&&site.browser?.fetchInVerifiedTab){
+      const verified=await site.browser.fetchInVerifiedTab(address,signal);
+      if(verified)r=verified;
+    }
+    if(!r){
+      if(error.status===428||error.code==='SOURCE_REGION_BLOCKED'||!site.browser||!/403|503/.test(error.message))throw error;
+      r=await site.browser.run(address,{signal});
+    }
   }
   if(r.cookie&&!site.cookieOverride)site.headers.cookie=r.cookie;
   if(r.userAgent&&!site.fixedUserAgent)site.headers['user-agent']=r.userAgent;
-  return {...r,$:cheerio.load(r.text)};
+  return {...r,$:loadMarkup(r.text)};
 }
 function cards($,kind){
   const rows=kind==='newcz'?$('div.mi_ne_kd > ul > li'):kind==='bttwoo'?$('[data-vod-id]'):kind==='nmys'?$('.resize_list li, .swiper-slide, .stui-vodlist__box, .myui-vodlist__box, .hl-vod-list li, .fed-list-item, .module-item, .myui-vodlist li'):$('.stui-vodlist__box, .myui-vodlist__box, .hl-vod-list li, .fed-list-item, .module-item, .myui-vodlist li');
@@ -85,12 +93,13 @@ async function detail(site,id,signal){
 }
 function encodePlayKey(input){if(input==='0')return input;const key=Buffer.from('nbmovie2024secretkey'),bytes=Buffer.from(input);return Buffer.from(bytes.map((b,i)=>b^key[i%key.length])).toString('base64').replace(/\+/g,'-').replace(/\//g,'_');}
 function artplayerMedia(html) {
-  const $=cheerio.load(html),bindings=new Map(),players=new Map();
+  const { parse } = require('acorn');
+  const $=loadMarkup(html),bindings=new Map(),players=new Map();
   const read = node => node?.type==='Identifier' ? bindings.get(node.name) : literalValue(node);
   const property = node => node.computed ? literalValue(node.property) : node.property?.name;
   $('script:not([src])').slice(0,30).each((_,element)=>{
     const script=$(element).html()||'';if(script.length>256*1024)return;
-    let program;try{program=acorn.parse(script,{ecmaVersion:'latest',sourceType:'script'});}catch{return;}
+    let program;try{program=parse(script,{ecmaVersion:'latest',sourceType:'script'});}catch{return;}
     for(const statement of program.body.slice(0,1000)) {
       if(statement.type==='VariableDeclaration')for(const declaration of statement.declarations){
         if(declaration.id.type!=='Identifier')continue;

@@ -68,6 +68,9 @@ async function run() {
     const result = await response.json(); assert.equal(response.status, expected, JSON.stringify(result)); return result;
   };
   try {
+    for (const dependency of ['cheerio', 'acorn', 'fast-xml-parser', 'plist', 'bplist-parser', 'multer', 'qrcode']) {
+      assert.equal(require.cache[require.resolve(dependency)], undefined, `${dependency} is only loaded when its feature is used`);
+    }
     const summary = await call('/config', { url: originBase + '/config' });
     assert.equal(summary.sites.filter(site => site.supported).length, 2);
     assert.equal(summary.sites.find(site => site.key === 'private').supported, false);

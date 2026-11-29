@@ -1,6 +1,5 @@
-const cheerio = require('cheerio');
 const { resource, postResource } = require('../http');
-const { json, webUrl, cleanHeaders } = require('../format');
+const { json, webUrl, cleanHeaders, loadMarkup } = require('../format');
 const { resolvePage } = require('./websites');
 const cloud = require('./cloud-sources');
 const definitions = {
@@ -23,9 +22,22 @@ function describe(raw, base) {
 async function page(site, address, signal) {
   const url = webUrl(address, site.api);
   let r;
+  if (site.browser?.readOpenedPage) {
+    const opened = await site.browser.readOpenedPage(url, signal);
+    if (opened) return { ...opened, $:loadMarkup(opened.text) };
+  }
   try { r = await resource(url, { headers:site.headers, signal, timeout:15000, limit:4*1024*1024 }); }
-  catch (error) { if (error.status===428 || error.code==='SOURCE_REGION_BLOCKED' || !site.browser || !/403|503/.test(error.message)) throw error; r = await site.browser.run(url,{signal}); }
-  return { ...r, $:cheerio.load(r.text) };
+  catch (error) {
+    if (error.status === 428 && site.browser?.fetchInVerifiedTab) {
+      const verified = await site.browser.fetchInVerifiedTab(url, signal);
+      if (verified) r = verified;
+    }
+    if (!r) {
+      if (error.status===428 || error.code==='SOURCE_REGION_BLOCKED' || !site.browser || !/403|503/.test(error.message)) throw error;
+      r = await site.browser.run(url,{signal});
+    }
+  }
+  return { ...r, $:loadMarkup(r.text) };
 }
 function cards($, selector, base) {
   const result = [];

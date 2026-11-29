@@ -988,13 +988,13 @@
       const start = video.buffered.start(i), end = video.buffered.end(i);
       if (start <= video.currentTime + .1 && end >= video.currentTime) ahead = Math.max(ahead, end - video.currentTime);
       const left = percent(start + transcodeBase), right = percent(end + transcodeBase);
-      if (right > left) gradients.push(`linear-gradient(to right, transparent ${left}%, #a2b7bc ${left}%, #a2b7bc ${right}%, transparent ${right}%)`);
+      if (right > left) gradients.push(`linear-gradient(to right, transparent ${left}%, #b7d4ee99 ${left}%, #b7d4ee99 ${right}%, transparent ${right}%)`);
     }
-    for(const [start,end]of preparedRanges){const left=percent(Math.max(start,playbackPosition())),right=percent(end);if(right>left)gradients.push(`linear-gradient(to right, transparent ${left}%, #557e78 ${left}%, #557e78 ${right}%, transparent ${right}%)`);}
+    for(const [start,end]of preparedRanges){const left=percent(Math.max(start,playbackPosition())),right=percent(end);if(right>left)gradients.push(`linear-gradient(to right, transparent ${left}%, #539ee5a8 ${left}%, #539ee5a8 ${right}%, transparent ${right}%)`);}
     const background = gradients.join(',') || 'none'; if (els.seekBuffered.style.background !== background) els.seekBuffered.style.background = background;
     els.seekPlayed.style.width = percent(playbackPosition()) + '%';
     const local=playableAhead();
-    els.seekTrack.title = `本机可连续播放约 ${Math.floor(local)} 秒（播放器内 ${ahead.toFixed(1)} 秒）· 浅灰为播放器缓冲，灰绿色为已完成预读，绿色为已播放；跳转可能需要重新准备画面`;
+    els.seekTrack.title = `本机可连续播放约 ${Math.floor(local)} 秒（播放器内 ${ahead.toFixed(1)} 秒）· 浅灰蓝为播放器缓冲，蓝色为已完成预读，亮青色为已播放`;
   }
   function playableAhead() {
     const position=playbackPosition(),video=els.tvVideo,ranges=[...preparedRanges];

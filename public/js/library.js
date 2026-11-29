@@ -6,13 +6,24 @@
   const node = (tag, className, value) => { const element = document.createElement(tag); if (className) element.className = className; if (value != null) element.textContent = value; return element; };
   const option = (value, label, disabled = false) => { const element = node('option', '', label); element.value = value; element.disabled = disabled; return element; };
   const artworkUrl = value => window.MobileTVArtwork.url(value, location.href);
-  const status = (message, error = false) => { $('libraryStatus').textContent = message; $('libraryStatus').classList.toggle('error', error); $('libraryVerify').hidden = !error || !state.verifyUrl; $('libraryVerifyRetry').hidden = !error; };
+  const status = (message, error = false) => {
+    $('libraryStatus').textContent = message;
+    $('libraryStatus').classList.toggle('error', error);
+    $('libraryApiSearch').hidden = !error || !state.verifyUrl || state.mode !== 'vod';
+    $('libraryVerify').hidden = !error || !state.verifyUrl;
+    $('libraryVerifyRetry').hidden = !error;
+  };
   state.shelf = 'browse'; state.collection = { history: [], favorites: [] };
   state.playerVisible = document.body.classList.contains('casting-active');
+  function browseViewport() {
+    if (state.mode === 'cast') return $('standbyView');
+    if (state.shelf !== 'browse') return $('libraryCollectionScroll');
+    return $(state.mode === 'live' ? 'libraryChannelScroll' : 'libraryResultsScroll');
+  }
   function captureBrowseView(focus = document.activeElement) {
     const saved = {};
     for (const key of ['config', 'mode', 'shelf', 'site', 'category', 'keyword', 'filters', 'filterDefinitions', 'page', 'pages', 'liveSource', 'channels', 'channelLimit', 'drawerSource']) saved[key] = state[key];
-    return { saved, x: scrollX, y: scrollY, focus, collectionId: focus?.dataset?.collectionId,
+    return { saved, scrollTop: browseViewport().scrollTop, libraryScrollTop: $('libraryView').scrollTop, focus, collectionId: focus?.dataset?.collectionId,
       channelId: focus?.closest?.('.live-channel-row')?.dataset.channel,
       search: $('librarySearch').value, all: $('librarySearchAll').checked,
       liveSearch: $('libraryLiveSearch').value, liveGroup: $('libraryLiveGroup').value,
@@ -46,7 +57,8 @@
       if (!focus?.isConnected && view.collectionId) focus = [...$('libraryCollectionList').querySelectorAll('.collection-open')].find(button => button.dataset.collectionId === view.collectionId);
       if (!focus?.isConnected && view.channelId) focus = [...$('libraryChannelList').children].find(row => row.dataset.channel === view.channelId)?.querySelector('.live-channel');
       if (focus?.isConnected) focus.focus({ preventScroll: true });
-      window.scrollTo(view.x, view.y);
+      $('libraryView').scrollTop = view.libraryScrollTop;
+      browseViewport().scrollTop = view.scrollTop;
     });
   }
   window.MobileTVLibraryView = {
@@ -65,7 +77,11 @@
     return result;
   }
   function begin() { cancelEpisodeRequest(); state.fetching?.abort(); $('libraryCancelSearch').hidden = true; state.fetching = new AbortController(); return { id: ++state.request, signal: state.fetching.signal }; }
-  function report(error) { if (error.name !== 'AbortError') status(error.message, true); }
+  function report(error) {
+    if (error.name === 'AbortError') return;
+    if (!error.verifyUrl) state.verifyUrl = '';
+    status(error.message, true);
+  }
   function placeholder(message) { $('libraryResults').classList.remove('is-schedule'); $('libraryScheduleFilters').hidden = true; $('libraryResults').replaceChildren(node('div', 'library-empty', message)); $('libraryPager').hidden = true; }
   function subscriptionPrompt(container, live = false) {
     const panel = node('div', 'library-empty library-setup');
@@ -278,7 +294,10 @@
     if (!matches && data.list.some(item => item.schedule)) { renderEvents(data); return; }
     if(!matches){$('libraryScheduleFilters').hidden = true; $('libraryResults').classList.remove('is-schedule');state.page = data.page; state.pages = data.pageCount;}
     const container=$(matches?'libraryMatchesResults':'libraryResults'),focused=document.activeElement;
-    if (!append) container.replaceChildren();
+    if (!append) {
+      container.replaceChildren();
+      if (!matches) $('libraryResultsScroll').scrollTop = 0;
+    }
     const existing = new Map([...container.querySelectorAll('.vod-card')].map(card => [card.dataset.key,card]));
     const retained=new Set();
     if (data.list.length) container.querySelectorAll('.library-empty').forEach(element => element.remove());
@@ -335,10 +354,12 @@
     const card=node('div','schedule-team');if(team.logo)card.append(teamImage(team.logo,team.name));else card.append(node('span','team-initial',Array.from(team.name||'球队').slice(0,2).join('')));card.append(node('strong','',team.name));return card;
   }
 
-  async function streamSources(title,signal,current,render) {
+  async function streamSources(title,signal,current,render,scope) {
     let reader;
     try {
-      const response=await fetch('/api/library/search/stream?keyword='+encodeURIComponent(title),{signal});
+      const query = new URLSearchParams({keyword:title});
+      if (scope) query.set('scope',scope);
+      const response=await fetch('/api/library/search/stream?'+query,{signal});
       if(!response.ok||!response.body)throw new Error('搜索服务暂时不可用，请重试');
       reader=response.body.getReader();const decoder=new TextDecoder();let pending='';
       while(current()){
@@ -406,9 +427,12 @@
     state.matchSearch?.controller.abort();state.matchVideo=video;state.matchTrigger=trigger;
     state.matchData = null; state.matchSourceTab = 'top1'; $('libraryMatchesSources').hidden = true; $('libraryMatchesSources').replaceChildren();
     const request=state.matchSearch={controller:new AbortController()},dialog=$('libraryMatches'),current=()=>state.matchSearch===request&&dialog.open&&!request.controller.signal.aborted;
-    $('libraryMatchesTitle').textContent=video.searchTitle+' · 片源';$('libraryMatchesResults').replaceChildren(node('div','library-empty','正在查找可播放片源…'));
+    $('libraryMatchesTitle').textContent=video.searchTitle+(video.scope==='api'?' · 点播接口':' · 片源');$('libraryMatchesResults').replaceChildren(node('div','library-empty','正在查找可播放片源…'));
     $('libraryMatchesStatus').classList.remove('error');$('libraryMatchesStatus').textContent='多片源并发搜索中，有结果后即可选择。';$('libraryMatchesCancel').hidden=false;$('libraryMatchesRetry').hidden=true;dialog.setAttribute('aria-busy','true');if(!dialog.open)dialog.showModal();
-    try{await streamSources(video.searchTitle,request.controller.signal,current,data=>applyMultiSourceView(data,true));}
+    try{await streamSources(video.searchTitle,request.controller.signal,current,data=>{
+      applyMultiSourceView(data,true);
+      if (video.scope==='api' && data.done && !data.sources) $('libraryMatchesStatus').textContent='当前订阅没有可搜索的点播接口。';
+    },video.scope);}
     catch(error){if(current()&&error.name!=='AbortError'){$('libraryMatchesStatus').textContent=error.message;$('libraryMatchesStatus').classList.add('error');if(!$('libraryMatchesResults').querySelector('.vod-card'))$('libraryMatchesResults').replaceChildren(node('div','library-empty','暂未取得片源，可重新搜索或关闭后查看其他推荐。'));}}
     finally{if(state.matchSearch===request){dialog.setAttribute('aria-busy','false');$('libraryMatchesCancel').hidden=true;$('libraryMatchesRetry').hidden=false;}}
   }
@@ -469,8 +493,18 @@
     } catch (error) {
       if(request.id===state.request&&error.name!=='AbortError'&&$('libraryDetail').open){
         report(error);$('libraryDetailStatus').textContent=error.message;
-        if(error.verifyUrl)verificationButton($('libraryDetailStatus'),error.verifyUrl);
-        const retry=node('button','btn','重试读取选集');retry.type='button';retry.addEventListener('click',()=>showDetail(id,refresh,title,site));$('libraryDetailStatus').append(retry);
+        if(error.verifyUrl){
+          verificationButton($('libraryDetailStatus'),error.verifyUrl);
+          if(title && title!=='影片详情'){
+            const search=node('button','btn','用点播接口搜同名影片');search.type='button';
+            search.addEventListener('click',()=>{
+              $('libraryDetail').close();
+              openMatches({searchTitle:title,scope:'api'},state.detailView?.focus);
+            });
+            $('libraryDetailStatus').append(search);
+          }
+        }
+        const retry=node('button','btn','重试读取选集');retry.type='button';retry.addEventListener('click',()=>showDetail(id,true,title,site));$('libraryDetailStatus').append(retry);
       }
     } finally {if(state.detailRequest===request.id){state.detailRequest=null;detailLoading(false);}}
   }
@@ -645,7 +679,8 @@
 
   function navigateTo(mode) {
     setMode(mode);
-    window.scrollTo(0, 0);
+    $('libraryView').scrollTop = 0;
+    browseViewport().scrollTop = 0;
     $(mode === 'cast' ? 'castTitle' : 'libraryTitle').focus({ preventScroll: true });
   }
   for (const button of document.querySelectorAll('[data-library-nav]')) {
@@ -678,6 +713,11 @@
   };
   $('libraryVerify').addEventListener('click', async () => { try { await api('/browser/open', { siteKey: state.site, verifyUrl: state.verifyUrl }); toast('完成验证或登录后，点击“重试”。'); } catch (error) { toast(error.message); } });
   $('libraryVerifyRetry').addEventListener('click', retryCurrentView);
+  $('libraryApiSearch').addEventListener('click', event => {
+    const title=$('librarySearch').value.trim() || state.keyword;
+    if (!title) { $('librarySearch').focus(); toast('请输入要在点播接口搜索的片名。'); return; }
+    openMatches({searchTitle:title,scope:'api'},event.currentTarget);
+  });
   $('libraryClearHistory').addEventListener('click', async () => { try { state.collection = await api('/collection/remove', { kind: 'history', clear: true }); state.collectionQuery = ''; $('libraryCollectionSearch').value = ''; renderCollectionCounts(); renderCollection(); } catch (error) { toast(error.message); } });
   $('libraryDetailFavorite').addEventListener('click', event => toggleFavorite({ kind: 'vod', siteKey: state.detailSite || state.site, vodId: state.detail?.id }, event.currentTarget));
   $('libraryPlayerFavorite').addEventListener('click', event => toggleFavorite(currentPlayback(), event.currentTarget));

@@ -1,6 +1,5 @@
-const cheerio = require('cheerio');
 const { resource, postResource } = require('../http');
-const { json, webUrl, cleanHeaders } = require('../format');
+const { json, webUrl, cleanHeaders, loadMarkup } = require('../format');
 const { resolvePage } = require('./websites');
 const { schedule, sortEvents } = require('../schedule');
 const { checkHls, checkFlv } = require('./platforms');
@@ -22,15 +21,25 @@ function describe(raw, base) {
 async function page(site, address, signal) {
   const url = webUrl(address, site.api);
   let result;
+  if (site.browser?.readOpenedPage) {
+    const opened = await site.browser.readOpenedPage(url, signal);
+    if (opened) return { ...opened, $: loadMarkup(opened.text) };
+  }
   try { result = await resource(url, { headers: site.headers, signal, timeout: 12000 }); }
   catch (error) {
-    if (error.status === 428 || error.code === 'SOURCE_REGION_BLOCKED' || !site.browser || !/403|503/.test(error.message)) throw error;
-    result = await site.browser.run(url, { signal });
+    if (error.status === 428 && site.browser?.fetchInVerifiedTab) {
+      const verified = await site.browser.fetchInVerifiedTab(url, signal);
+      if (verified) result = verified;
+    }
+    if (!result) {
+      if (error.status === 428 || error.code === 'SOURCE_REGION_BLOCKED' || !site.browser || !/403|503/.test(error.message)) throw error;
+      result = await site.browser.run(url, { signal });
+    }
   }
   if (/<title>[^<]*(?:人机验证|Just a moment)/i.test(result.text)) {
     throw Object.assign(new Error('此站需要人机验证，请点击“打开站点浏览器”完成验证后重试'), { status: 428, verifyUrl: url });
   }
-  return { ...result, $: cheerio.load(result.text) };
+  return { ...result, $: loadMarkup(result.text) };
 }
 function cards($, selector, base, kind) {
   const items = [];
@@ -70,7 +79,7 @@ async function list(site, { id = '', page: pg = 1, keyword = '', filters = {} } 
   let r;
   if (kind === 'SixV' && keyword) {
     r = await postResource(new URL('/e/search/11index.php', site.api).href, new URLSearchParams({ show: 'title', tempid: '1', tbname: 'article', mid: '1', dopost: 'search', submit: '', keyboard: keyword }).toString(), { headers: site.headers, contentType: 'application/x-www-form-urlencoded', signal });
-    r.$ = cheerio.load(r.text);
+    r.$ = loadMarkup(r.text);
   } else r = await page(site, address, signal);
   let items;
   if (kind === 'Kanqiu') {

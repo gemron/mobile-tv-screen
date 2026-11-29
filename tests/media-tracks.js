@@ -90,7 +90,36 @@ const run=(bin,args)=>execFileSync(bin,args,{windowsHide:true,maxBuffer:20*1024*
   const info=await fetch(base+'/api/media/tracks?sessionId='+imageState.sessionId).then(r=>r.json());assert.equal(info.subtitles[0].kind,'image');
   const burned=await fetch(base+'/api/transcode?'+new URLSearchParams({url:base+'/pgs-fixture.mkv',burnSubtitle:'0'}));assert.equal(burned.status,200);const target=path.join(directory,'pgs.mp4');fs.writeFileSync(target,Buffer.from(await burned.arrayBuffer()));
   const frame=input=>run('ffmpeg',['-v','error','-ss','1.5','-i',input,'-frames:v','1','-vf','scale=160:100','-pix_fmt','gray','-f','rawvideo','pipe:1']);const original=frame(sample),result=frame(target);assert.equal(original.length,result.length);let difference=0;for(let i=0;i<result.length;i++)difference+=Math.abs(result[i]-original[i]);assert.ok(difference/result.length>1,'PGS pixels are actually overlaid on the video');
-  console.log('PASS: optional FFmpeg PGS fixture is detected and its image subtitle is rendered through explicit compatibility playback');
+  // Verify PGS burn-in with oversized attached cover art (triggers dynamic sub2video canvas resize) and mid-stream seek.
+  const tallCover=path.join(directory,'tall-cover.jpg'),pgsCoverMkv=path.join(directory,'pgs-cover.mkv');
+  run('ffmpeg',['-v','error','-f','lavfi','-i','color=c=green:size=800x1200:duration=1','-frames:v','1',tallCover]);
+  run('ffmpeg',['-v','error','-i',sample,'-map','0:V:0','-map','0:a?','-map','0:s:0','-attach',tallCover,'-metadata:s:t:0','mimetype=image/jpeg','-metadata:s:t:0','filename=cover.jpg','-c','copy',pgsCoverMkv]);
+  receiver.app.get('/pgs-cover.mkv',(req,res)=>res.sendFile(pgsCoverMkv));
+  const coverState=state.setMedia({url:base+'/pgs-cover.mkv',protocol:'Library',mediaType:'video',metadata:{title:'PGS cover fixture',mimeType:'video/x-matroska'},autoPlay:false});
+  await fetch(base+'/api/media/tracks?sessionId='+coverState.sessionId).then(r=>r.json());
+  const burnedCover=await fetch(base+'/api/transcode?'+new URLSearchParams({url:base+'/pgs-cover.mkv',burnSubtitle:'0',start:'1'}));assert.equal(burnedCover.status,200);const coverTarget=path.join(directory,'pgs-cover.mp4');fs.writeFileSync(coverTarget,Buffer.from(await burnedCover.arrayBuffer()));
+  assert.ok(fs.statSync(coverTarget).size>1000,'PGS burn-in with tall attached cover art and seek does not stall or output empty stream');
+  const coverFrame=run('ffmpeg',['-v','error','-ss','0.5','-i',coverTarget,'-frames:v','1','-vf','scale=160:100','-pix_fmt','gray','-f','rawvideo','pipe:1']);
+  let coverDiff=0;for(let i=0;i<coverFrame.length;i++)coverDiff+=Math.abs(coverFrame[i]-original[i]);assert.ok(coverDiff/coverFrame.length>1,'PGS pixels still overlay cleanly after dynamic canvas resize + seek');
+  // Verify fallback branch (before /api/media/tracks caches dimensions) also works without stalling.
+  const unprobedState=state.setMedia({url:base+'/pgs-cover.mkv',protocol:'Library',mediaType:'video',metadata:{title:'PGS unprobed fixture',mimeType:'video/x-matroska'},autoPlay:false});
+  assert.ok(unprobedState.sessionId>coverState.sessionId);
+  const burnedFallback=await fetch(base+'/api/transcode?'+new URLSearchParams({url:base+'/pgs-cover.mkv',burnSubtitle:'0'}));assert.equal(burnedFallback.status,200);const fallbackTarget=path.join(directory,'pgs-fallback.mp4');fs.writeFileSync(fallbackTarget,Buffer.from(await burnedFallback.arrayBuffer()));
+  assert.ok(fs.statSync(fallbackTarget).size>1000,'Unprobed PGS burn-in fallback (scale2ref) produces valid stream');
+  const highResolution=path.join(directory,'pgs-1440p.mkv'),limited=path.join(directory,'pgs-1080p.mp4');
+  run('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=2560x1440:rate=50:duration=3','-i',sample,
+    '-map','0:v:0','-map','1:s:0','-c:v','libx264','-preset','ultrafast','-threads:v','4','-c:s','copy','-t','3',highResolution]);
+  receiver.app.get('/pgs-1440p.mkv',(req,res)=>res.sendFile(highResolution));
+  const highSource=base+'/pgs-1440p.mkv';
+  const highState=state.setMedia({url:highSource,protocol:'Library',mediaType:'video',metadata:{mimeType:'video/x-matroska'},autoPlay:false});
+  const highTracks=await fetch(base+'/api/media/tracks?sessionId='+highState.sessionId);
+  assert.equal((await highTracks.json()).subtitles[0].kind,'image');
+  const capped=await fetch(base+'/api/transcode?'+new URLSearchParams({url:highSource,burnSubtitle:'0'}));
+  assert.equal(capped.status,200);
+  fs.writeFileSync(limited,Buffer.from(await capped.arrayBuffer()));
+  const {streams}=JSON.parse(run('ffprobe',['-v','error','-select_streams','v:0','-show_entries','stream=width,height,avg_frame_rate','-of','json',limited]));
+  assert.deepEqual(streams[0],{width:1920,height:1080,avg_frame_rate:'30/1'},'High-resolution bitmap subtitle burn-in caps dimensions and frame rate');
+  console.log('PASS: optional FFmpeg PGS fixture (including tall cover art dynamic resize, seek, and unprobed fallback) is detected and rendered cleanly');
  }
  console.log('PASS: real container audio/subtitle discovery, AC-3 language/channels, embedded text, absolute seek timestamps, audible selected track, AAC stereo and stale-session rejection');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(async()=>{await receiver?.close();const target=fs.realpathSync(directory);assert.equal(path.dirname(target).toLowerCase(),fs.realpathSync(os.tmpdir()).toLowerCase());assert.ok(path.basename(target).startsWith('MobileTV embedded tracks '));fs.rmSync(target,{recursive:true,force:true,maxRetries:5,retryDelay:100});});

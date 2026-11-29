@@ -238,6 +238,16 @@ function createProxyRouter(options = {}) {
   router.get('/media/tracks',trackTask(async(req,signal)=>{const result=await tracks.list(req.query.sessionId,signal);signal.throwIfAborted();castState.setMediaDuration(result);return result;}));
   router.post('/media/subtitles',express.json({limit:'4kb'}),trackTask((req,signal)=>tracks.subtitles(req.body?.sessionId,req.body?.index,req.body?.position,signal,{exact:req.body?.exact===true})));
   const remuxBuffers = new Set();
+  router.stopStaleSubtitleBurns = snapshot => {
+    for (const item of remuxBuffers) {
+      if (item.burnSubtitle === null) continue;
+      if (item.sessionId !== snapshot.sessionId || ['IDLE', 'STOPPED'].includes(snapshot.status) ||
+          (item.requestId && item.burnSubtitle !== snapshot.burnSubtitle)) item.kill();
+    }
+  };
+  router.closeRemuxBuffers = () => {
+    for (const item of remuxBuffers) item.kill();
+  };
   router.remuxBufferStats = (sessionId = castState.getSnapshot().sessionId) => {
     const active = [...remuxBuffers].filter(item => item.sessionId === sessionId && !item.buffer.destroyed);
     return { active: active.length > 0, streams: active.length, bytes: active.reduce((sum, item) => sum + item.buffer.stats().bytes, 0), maxBytes: active.reduce((sum, item) => sum + item.buffer.maxBytes, 0), buffers: active.slice(-8).map(item=>({requestId:item.requestId,start:item.start,...item.buffer.stats()})) };
@@ -499,6 +509,18 @@ function createProxyRouter(options = {}) {
       .map(([k, v]) => `${k}: ${v}`)
       .join('\r\n') + '\r\n';
 
+    const snapshot = castState.getSnapshot();
+    const requestId = /^[a-z0-9_-]{1,80}$/i.test(String(req.query.requestId || '')) ? String(req.query.requestId) : '';
+    const subtitleBurn = !audioUrl && burnSubtitle !== null;
+    const heavyTranscode = reencode || burnSubtitle !== null;
+    if (heavyTranscode && requestId) {
+      for (const item of [...remuxBuffers]) {
+        if (item.heavy && item.sessionId === snapshot.sessionId && item.requestId && item.requestId !== requestId) {
+          item.kill?.();
+        }
+      }
+    }
+
     const args = [
       '-hide_banner',
       '-loglevel',
@@ -508,6 +530,11 @@ function createProxyRouter(options = {}) {
       '-probesize',
       '10000000',
     ];
+    if (heavyTranscode) {
+      // Bound decoder & filtergraph thread frame pools so 4K 10-bit + bitmap
+      // subtitle burn-in stays real-time without allocating gigabytes of buffers.
+      args.push('-threads', subtitleBurn ? '2' : '4', '-filter_threads', '1', '-filter_complex_threads', '1');
+    }
 
     if (/^https?:/i.test(targetUrl)) {
       args.push('-headers', headerLines, '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '2');
@@ -531,10 +558,35 @@ function createProxyRouter(options = {}) {
 
     if(!audioUrl){
       const selectedAudio = audioTrack !== null ? '0:a:' + audioTrack + '?' : '0:a:0?';
-      if(burnSubtitle!==null)args.push('-filter_complex',`[0:s:${burnSubtitle}][0:V:0]scale2ref[s][base];[base][s]overlay=eof_action=pass[v]`,'-map','[v]','-map',selectedAudio,'-sn','-dn');
-      else args.push('-map','0:V:0?','-map',selectedAudio,'-sn','-dn');
+      if (burnSubtitle !== null) {
+        const dims = tracks.cachedDimensions(snapshot.sessionId, burnSubtitle);
+        const vw = dims?.video?.width || 0, vh = dims?.video?.height || 0;
+        const sw = dims?.subtitle?.width || 0, sh = dims?.subtitle?.height || 0;
+        const knownSize = vw > 0 && vh > 0;
+        const scale = knownSize ? Math.min(1, 1920 / vw, 1080 / vh) : 1;
+        const width = Math.max(2, Math.floor(vw * scale / 2) * 2);
+        const height = Math.max(2, Math.floor(vh * scale / 2) * 2);
+        const resize = knownSize
+          ? (vw === width && vh === height ? '' : `,scale=${width}:${height}:flags=fast_bilinear`)
+          : ",scale=w='min(iw,1920)':h='min(ih,1080)':force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear";
+        const base = `[0:V:0]fps='if(gt(source_fps,0),min(source_fps,30),30)'${resize},format=yuv420p[base]`;
+        // Throttle sub2video heartbeats (TrueHD 1,200 audio pkt/s otherwise emits
+        // 1,200 full-canvas BGRA subtitle frames/s into scale/overlay, blowing up
+        // RAM to 15+ GiB). Avoid format= before scale so dynamic PGS canvas
+        // resizes (e.g. attached cover art -> 1080p PGS) never deadlock, and omit
+        // shortest=1 because subtitle tracks often end minutes before video.
+        let filter;
+        if (knownSize && sw === width && sh === height) {
+          filter = `${base};[0:s:${burnSubtitle}]fps=10[s];[base][s]overlay=eof_action=pass:format=yuv420[v]`;
+        } else if (knownSize) {
+          filter = `${base};[0:s:${burnSubtitle}]fps=10,scale=${width}:${height}:flags=fast_bilinear[s];[base][s]overlay=eof_action=pass:format=yuv420[v]`;
+        } else {
+          filter = `${base};[0:s:${burnSubtitle}]fps=10[sf];[sf][base]scale2ref=flags=fast_bilinear[s][main];[main][s]overlay=eof_action=pass:format=yuv420[v]`;
+        }
+        args.push('-filter_complex', filter, '-map', '[v]', '-map', selectedAudio, '-sn', '-dn');
+      } else args.push('-map','0:V:0?','-map',selectedAudio,'-sn','-dn');
     }
-    if (reencode || burnSubtitle!==null) {
+    if (heavyTranscode) {
       args.push(
         '-c:v',
         'libx264',
@@ -542,6 +594,14 @@ function createProxyRouter(options = {}) {
         'ultrafast',
         '-tune',
         'zerolatency',
+        '-threads',
+        subtitleBurn ? '2' : '4',
+        '-crf',
+        '23',
+        '-maxrate',
+        subtitleBurn ? '8M' : '16M',
+        '-bufsize',
+        subtitleBurn ? '8M' : '16M',
         '-pix_fmt',
         'yuv420p',
         '-c:a',
@@ -565,10 +625,8 @@ function createProxyRouter(options = {}) {
     args.push('-movflags', 'frag_keyframe+empty_moov+delay_moov+default_base_moof', '-frag_duration', '1000000', '-flush_packets', '1', '-f', 'mp4', 'pipe:1');
 
     const ff = spawn('ffmpeg', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-    const snapshot = castState.getSnapshot(), reserve = new RemuxBuffer({ live: Boolean(snapshot.metadata?.isLive) });
-    const requestId=/^[a-z0-9_-]{1,80}$/i.test(String(req.query.requestId||''))?String(req.query.requestId):'';
-    const buffered = { sessionId: snapshot.sessionId, requestId, start:startPosition, buffer: reserve }; remuxBuffers.add(buffered);
-    reserve.once('close', () => remuxBuffers.delete(buffered));
+    const isLive = Boolean(snapshot.metadata?.isLive);
+    const reserve = new RemuxBuffer({ live: isLive, ...(!isLive && heavyTranscode ? { maxBytes: (subtitleBurn ? 8 : 16) * 1024 * 1024 } : {}) });
     let closed = false;
 
     const killFfmpeg = () => {
@@ -581,6 +639,9 @@ function createProxyRouter(options = {}) {
         // Ignore
       }
     };
+    const buffered = { sessionId: snapshot.sessionId, requestId, start: startPosition, buffer: reserve, heavy: heavyTranscode, burnSubtitle: subtitleBurn ? burnSubtitle : null, kill: killFfmpeg };
+    remuxBuffers.add(buffered);
+    reserve.once('close', () => remuxBuffers.delete(buffered));
 
     req.on('aborted', killFfmpeg);
     res.on('close', () => { if (!res.writableFinished) killFfmpeg(); });
@@ -602,9 +663,12 @@ function createProxyRouter(options = {}) {
     });
 
     ff.on('exit', (code) => {
-      if (code && code !== 0 && !closed) {
+      if (closed) return;
+      if (code && code !== 0) {
         castState.addLog('Transcode', `FFmpeg 退出 (${code}): ${errBuf.trim()}`);
         if (!res.headersSent) res.status(502);
+      } else if (!res.headersSent && errBuf.trim()) {
+        castState.addLog('Transcode', `FFmpeg 未输出数据即退出: ${errBuf.trim()}`);
       }
     });
 

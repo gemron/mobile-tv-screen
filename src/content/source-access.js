@@ -21,6 +21,7 @@ function detectVerificationChallenge(document, { status = 0, headers = {} } = {}
   const title = (/<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(raw)?.[1] || '').replace(/\s+/g, ' ').trim();
   const text = visibleText(raw);
   const isErrorStatus = [403, 429, 503].includes(Number(status));
+  if (/^(?:请稍候|請稍候)[.…\s]*$/.test(title) && /cloudflare/i.test(raw)) return true;
   // Explicit WAF / anti-bot challenge DOM or script signatures
   if (/(?:_cf_chl_opt|cf-browser-verification|challenges\.cloudflare\.com\/turnstile|cdn-cgi\/challenge-platform|id=["']wss-captcha["']|_jsc_ch_conf|safeline-waf|captcha-verify)/i.test(raw)) {
     if (isErrorStatus || text.length < 1500) return true;

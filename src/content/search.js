@@ -8,12 +8,13 @@ function canSearch(site) {
   return !['huya', 'douyu', 'alllive', 'xiaobei', 'extra-Kanqiu', 'extra-Music', 'extra-XPath', 'extra-YGP', 'extra-SixV'].includes(site.adapter);
 }
 
-async function searchSources(sites, keyword, { signal, onProgress, query = catalog.category, timeout = 15000, siteTimeout = 6000, concurrency = 6, isCurrent = () => true } = {}) {
+async function searchSources(sites, keyword, { signal, onProgress, scope, query = catalog.category, timeout = 15000, siteTimeout = 6000, concurrency = 6, isCurrent = () => true } = {}) {
   keyword = String(keyword || '').trim().slice(0, 200);
   if (!keyword) throw Object.assign(new Error('请输入片名'), { status: 400 });
   signal?.throwIfAborted();
   const deadline = AbortSignal.timeout(timeout), combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
-  const sources = sites.filter(canSearch), errors = [], seen = new Set(), compiled = compileQuery(keyword), sourceOrder = new Map(sources.map((site, index) => [site.key, index])); let results = [];
+  const sources = sites.filter(site => canSearch(site) && (scope !== 'api' || (!site.adapter && [0, 1, 4].includes(site.type))));
+  const errors = [], seen = new Set(), compiled = compileQuery(keyword), sourceOrder = new Map(sources.map((site, index) => [site.key, index])); let results = [];
   let cursor = 0, completed = 0;
   const snapshot = done => ({
     list: results.slice(), errors: errors.slice(), keyword, completed, sources: sources.length, done,

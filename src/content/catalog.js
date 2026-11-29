@@ -1,13 +1,20 @@
-const { XMLParser } = require('fast-xml-parser');
 const { resource, postResource } = require('./http');
 const { json, webUrl, decodeFtyExtension, cleanHeaders } = require('./format');
 const htmlSites = require('./providers');
 const playback = require('./playback');
 
-const xml = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', trimValues: true });
+let xmlParser;
 const array = value => value == null ? [] : Array.isArray(value) ? value : [value];
 const text = value => String(value?.['#text'] ?? value ?? '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim();
 const MAX_ITEMS = 500;
+
+function parseXml(source) {
+  if (!xmlParser) {
+    const { XMLParser } = require('fast-xml-parser');
+    xmlParser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '@_', trimValues: true });
+  }
+  return xmlParser.parse(source);
+}
 
 function describeSite(raw, base, index) {
   const site = { key: String(raw.key || index), name: text(raw.name || raw.key || '未命名站点'), type: Number(raw.type ?? 1), api: String(raw.api || ''), headers: cleanHeaders(raw.header || raw.headers), searchable: Number(raw.searchable ?? 1) === 1, quickSearch: Number(raw.quickSearch ?? 1) === 1, changeable: Number(raw.changeable ?? 1) === 1, supported: false, reason: '' };
@@ -81,7 +88,7 @@ async function requestCatalog(site, params, signal) {
     response = await postResource(query.href, new URLSearchParams({...params,extend:extension}).toString(), {headers:site.headers,signal,contentType:'application/x-www-form-urlencoded'});
   } else response = await resource(url.href, { headers: site.headers, signal });
   let data;
-  try { data = /^\s*</.test(response.text) ? xml.parse(response.text) : json(response.text); } catch { throw new Error('站点未返回可识别的点播数据'); }
+  try { data = /^\s*</.test(response.text) ? parseXml(response.text) : json(response.text); } catch { throw new Error('站点未返回可识别的点播数据'); }
   if (!data || typeof data !== 'object') throw new Error('站点返回了空数据');
   return { data, url: response.url };
 }

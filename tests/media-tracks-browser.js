@@ -13,8 +13,8 @@ const {createAppServer}=require('../src/server'),state=require('../src/services/
  await browser.wait('tvVideo.src.includes("audioTrack=1") && tvVideo.currentTime>1 && !tvVideo.paused');assert.ok(await browser.evaluate('MobileTVPlaybackPosition()')>=before-1,'Audio changes preserve the absolute playback position');
  await browser.click('#btnSubtitles');await browser.wait('document.querySelectorAll("#subtitleEmbedded button").length===3');
  for(const [width,height]of [[1440,900],[1280,720],[870,850],[600,700],[390,844]]){
-   await browser.viewport(width,height);const box=await browser.evaluate(`(()=>{const e=subtitleDialog,r=e.getBoundingClientRect();return {x:r.left,right:r.right,y:r.top,bottom:r.bottom,overflow:e.scrollHeight-e.clientHeight,horizontal:e.scrollWidth-e.clientWidth,columns:getComputedStyle(document.querySelector('.subtitle-layout')).gridTemplateColumns,background:getComputedStyle(e).backgroundColor};})()`);
-   assert.ok(box.x>=0&&box.y>=0&&box.right<=width+1&&box.bottom<=height+1);assert.ok(box.horizontal<=1);if(width>=870)assert.ok(box.overflow<=1,'Desktop subtitle controls fit in one screen');console.log(JSON.stringify({viewport:[width,height],...box}));
+   await browser.viewport(width,height);const box=await browser.evaluate(`(()=>{const e=subtitleDialog,r=e.getBoundingClientRect(),tabs=document.querySelector('.subtitle-tabs');return {x:r.left,right:r.right,y:r.top,bottom:r.bottom,overflow:e.scrollHeight-e.clientHeight,horizontal:e.scrollWidth-e.clientWidth,tabsFit:tabs.scrollWidth<=tabs.clientWidth,visiblePanels:[...e.querySelectorAll('[role=tabpanel]')].filter(panel=>!panel.hidden).length};})()`);
+   assert.ok(box.x>=0&&box.y>=0&&box.right<=width+1&&box.bottom<=height+1);assert.ok(box.horizontal<=1);assert.ok(box.tabsFit);assert.equal(box.visiblePanels,1);if(width>=870)assert.ok(box.overflow<=1,'Desktop subtitle controls fit in one screen');console.log(JSON.stringify({viewport:[width,height],...box}));
    if(width===1440)await browser.screenshot(path.resolve('data/ui-previews/subtitle-compact-dialog.png'));
  }
  await browser.viewport(1440,900);
@@ -29,7 +29,9 @@ const {createAppServer}=require('../src/server'),state=require('../src/services/
  await browser.wait('!subtitleDialog.open && Array.from(tvVideo.textTracks).some(t=>t.mode==="showing" && Array.from(t.activeCues||[]).some(c=>c.text.includes("内置字幕画面")))');
  await browser.screenshot(path.resolve('data/ui-previews/embedded-subtitle.png'));
  state.seek(126,'Fixture');await browser.wait('MobileTVPlaybackPosition()>126 && Array.from(tvVideo.textTracks).some(t=>Array.from(t.activeCues||[]).some(c=>c.text.includes("跳转字幕画面")))',25000);
- await browser.click('#btnSubtitles');await browser.click('#subtitleOff');assert.equal(await browser.evaluate('Array.from(tvVideo.textTracks).some(t=>t.mode==="showing")'),false);
+ await browser.click('#btnSubtitles');
+ await browser.wait('subtitleDialog.open && subtitleDialog.getAttribute("aria-busy") === "false" && subtitleOff.textContent === "关闭字幕"');
+ await browser.click('#subtitleOff');await browser.wait('Array.from(tvVideo.textTracks).every(t=>t.mode!=="showing")');
  assert.equal(state.getSnapshot().audioTrack,1);
  console.log('PASS: real Chrome discovers audio/subtitles, selects AAC-compatible audio without losing progress, displays embedded captions after seek and turns them off');
 })().catch(e=>{console.error(e.stack||e);process.exitCode=1;}).finally(async()=>{await browser?.close();await receiver?.close();const target=fs.realpathSync(dir);assert.equal(path.dirname(target).toLowerCase(),fs.realpathSync(os.tmpdir()).toLowerCase());assert.ok(path.basename(target).startsWith('MobileTV tracks browser '));fs.rmSync(target,{recursive:true,force:true,maxRetries:8,retryDelay:200});});

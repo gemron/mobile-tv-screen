@@ -1,7 +1,7 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell } = require('electron');
-const { execFileSync, fork } = require('node:child_process');
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, ipcMain } = require('electron');
+const { execFileSync, fork, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -37,7 +37,76 @@ function launch() {
   if (quit) { app.exit(1); return; }
 
   let win, tray, receiver, ready = false, closing = false;
+  let updater, nextExecutable;
   const icon = nativeImage.createFromPath(path.join(root, 'desktop', 'icon.png'));
+  const useWindowControls = process.platform === 'win32';
+
+  function isWindowRequest(event) {
+    return win && event.sender === win.webContents && event.senderFrame &&
+      event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.split('#')[0] === origin + '/';
+  }
+
+  if (useWindowControls) {
+    ipcMain.on('mobiletv:window-controls-theme', (event, dark) => {
+      if (typeof dark !== 'boolean' || !isWindowRequest(event)) return;
+      win.setTitleBarOverlay({ symbolColor: dark ? '#edf6ff' : '#0c213c' });
+    });
+    ipcMain.handle('mobiletv:updates', (event, action) => {
+      if (closing || !isWindowRequest(event) || !['status', 'check', 'download', 'apply', 'notes'].includes(action)) return;
+      if (!updater) {
+        const { createUpdater, isInstalled } = require('./updates');
+        updater = createUpdater({
+          currentVersion: app.getVersion(),
+          kind: app.isPackaged ? (isInstalled(install) ? 'installed' : 'portable') : null,
+          directory: path.join(data, 'updates'),
+          onChange: state => {
+            if (win && !win.webContents.isDestroyed()) win.webContents.send('mobiletv:updates-state', state);
+          },
+        });
+      }
+      if (action === 'status') return updater.status();
+      if (action === 'notes') {
+        const url = updater.getNotesUrl();
+        if (url) return shell.openExternal(url);
+        return;
+      }
+      return updater.perform(action, applyUpdate);
+    });
+    app.on('quit', () => {
+      if (!nextExecutable) return;
+      app.releaseSingleInstanceLock();
+      try {
+        const next = spawn(nextExecutable, ['--port', String(port)], {
+          cwd: path.dirname(nextExecutable), env: { ...process.env, MOBILETV_DATA_DIR: data },
+          detached: true, stdio: 'ignore', windowsHide: true,
+        });
+        next.on('error', () => {});
+        if (!next.pid) throw new Error('新版启动失败');
+        next.unref();
+      } catch {
+        shell.showItemInFolder(nextExecutable);
+        dialog.showErrorBox('新版启动失败', '请在已打开的文件夹中运行 MobileTV.exe。');
+      }
+    });
+  }
+
+  async function applyUpdate(executable, version) {
+    if (!win) return false;
+    const portable = updater.status().kind === 'portable';
+    const message = portable ? '启动 MobileTV v' + version + '？' : '安装 MobileTV v' + version + '？';
+    const detail = portable
+      ? '当前播放和投屏会结束。新版沿用现有设置，并保存在\n' + path.dirname(executable)
+      : '当前播放和投屏会结束。请按安装向导完成升级，现有设置会保留。';
+    const { response } = await dialog.showMessageBox(win, {
+      type: 'question', title: 'MobileTV 软件更新', message, detail,
+      buttons: ['取消', portable ? '启动新版' : '打开安装程序'], defaultId: 0, cancelId: 0, noLink: true,
+    });
+    if (response !== 1 || closing) return false;
+    if (portable) nextExecutable = executable;
+    else if (await shell.openPath(executable)) throw new Error('安装程序启动失败');
+    app.quit();
+    return true;
+  }
 
   function openWindow() {
     show = true;
@@ -49,6 +118,10 @@ function launch() {
     }
     win = new BrowserWindow({
       title: 'MobileTV', icon, width: 1280, height: 820, show: false,
+      ...(useWindowControls ? {
+        titleBarStyle: 'hidden',
+        titleBarOverlay: { color: '#00000000', symbolColor: '#0c213c', height: 52 },
+      } : {}),
       webPreferences: {
         sandbox: true, contextIsolation: true, nodeIntegration: false,
         preload: path.join(root, 'desktop', 'preload.js'),

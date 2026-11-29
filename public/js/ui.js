@@ -31,7 +31,14 @@
     toastTimer = setTimeout(() => {element.classList.remove('show');if(typeof element.hidePopover==='function'&&element.matches(':popover-open'))element.hidePopover();}, 2600);
   }
   document.addEventListener('close',event=>{const element=$('toast');if(event.target.tagName==='DIALOG'&&element?.classList.contains('show'))placeToast(element);},true);
-  let titleSection = '投屏', titleMedia = '';
+  let titleSection = '投屏', titleMedia = '', darkFrame;
+  const windowControls = navigator.windowControlsOverlay;
+  function syncWindowControls() {
+    document.documentElement.toggleAttribute('data-window-controls', Boolean(windowControls?.visible && !document.fullscreenElement));
+  }
+  windowControls?.addEventListener('geometrychange', syncWindowControls);
+  document.addEventListener('fullscreenchange', syncWindowControls);
+  syncWindowControls();
   function updateTitle({ section, media } = {}) {
     if (section !== undefined) titleSection = section;
     if (media !== undefined) titleMedia = String(media || '').trim();
@@ -40,7 +47,10 @@
   }
   function syncFrameColor() {
     const dark = document.documentElement.dataset.theme === 'dark' || document.body.classList.contains('casting-active');
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#14131a' : '#f5f3ef');
+    if (dark === darkFrame) return;
+    darkFrame = dark;
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#080f20' : '#edf5ff');
+    window.mobileTVSetWindowControlsDark?.(dark);
   }
   window.MobileTVUI = { toast, updateTitle };
 

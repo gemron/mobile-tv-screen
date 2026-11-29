@@ -1,8 +1,7 @@
 // Original Node adapters for the public HTML interfaces used by these spiders.
 // No Android bytecode, native library or third-party page script is executed.
-const cheerio = require('cheerio');
 const { resource, postJson } = require('./http');
-const { webUrl, json, cleanHeaders } = require('./format');
+const { webUrl, json, cleanHeaders, loadMarkup } = require('./format');
 
 const definitions = {
   Dm84: { url: 'http://dmbus.cc/', kind: 'dm84' },
@@ -23,7 +22,7 @@ function describe(raw, base) {
 
 async function page(site, address, signal) {
   const response = await resource(webUrl(address, site.api), { headers: site.headers, signal, limit: 4 * 1024 * 1024 });
-  return { $: cheerio.load(response.text), url: response.url, text: response.text };
+  return { $: loadMarkup(response.text), url: response.url, text: response.text };
 }
 
 function cards($, kind) {

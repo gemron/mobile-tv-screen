@@ -28,7 +28,10 @@ async function run() {
       res.end(JSON.stringify({ sites: [{ key: 'native', name: '原生点播示例', type: 3, api: 'csp_T4Guard', ext: encoded, header },{key:'quality',name:'多画质协议测试',type:4,api:originBase+'/quality'},{key:'web',name:'网页解析测试',type:4,api:originBase+'/web'},{key:'discovery',name:'豆豆片单示例',type:3,api:'csp_DouDouGuard',searchable:0,ext:{metadataApi:originBase+'/metadata/',metadataKey:'fixture'}},{key:'wogg',name:'玩偶片源示例',type:3,api:'csp_WoGGGuard',ext:{siteUrl:originBase}},{key:'slow',name:'Slow source',type:1,api:originBase+'/slow'}], lives: [{ name: '直播示例', url: originBase + '/channels', headers: header }] })); return;
     }
     if(url.pathname.startsWith('/metadata/')){res.setHeader('Content-Type','application/json');res.end(JSON.stringify({start:0,count:20,total:2,items:[{id:'meta1',title:'独立点播测试',rating:{value:8}},{id:'meta2',title:'下一部推荐',rating:{value:7.8}}]}));return;}
-    if(url.pathname.startsWith('/vodsearch/')){res.setHeader('Content-Type','text/html');res.end('<div class="module-search-item"><a title="独立点播测试" href="/voddetail/fixture.html">独立点播测试</a></div>');return;}
+    if(url.pathname.startsWith('/vodsearch/')){
+      if(url.searchParams.get('wd')==='接口测试'){res.writeHead(403,{'Content-Type':'text/html'});res.end('<title>Human Verification</title>');return;}
+      res.setHeader('Content-Type','text/html');res.end('<div class="module-search-item"><a title="独立点播测试" href="/voddetail/fixture.html">独立点播测试</a></div>');return;
+    }
     if(url.pathname==='/slow'){const ranking=url.searchParams.get('wd')==='rank fixture';const pending={ranking,closed:false,release:()=>{if(!res.destroyed)res.end(JSON.stringify({list:[{vod_id:'slow',vod_name:ranking?'Rank Fixture':'Slow result'}]}));}};res.on('close',()=>{pending.closed=true;});pendingSearch.push(pending);return;}
     if (url.pathname === '/api') {
       const video = { vod_id: '1', vod_name: '独立点播测试', vod_remarks: '全 2 集', type_name: '电影', vod_year: '2026', vod_content: '本地合成测试片源，用于验证电脑独立播放。', vod_play_from: '原画线路', vod_play_url: `第 1 集$${originBase}/media/master.m3u8?ep=1#第 2 集$${originBase}/media/master.m3u8?ep=2` };
@@ -92,10 +95,11 @@ async function run() {
   await browser.evaluate('document.querySelector("#libraryFilters select").value="2026";document.querySelector("#libraryFilters select").dispatchEvent(new Event("change"))');
   await browser.wait('libraryPage.textContent==="1 / 2" && libraryStatus.textContent.includes("结果")');
   await browser.click('#libraryMore');await browser.wait('libraryPage.textContent==="2 / 2"');
-  await browser.evaluate('libraryResults.style.paddingBottom="1000px";scrollTo(0,240);window.returnScroll=scrollY;window.returnCard=document.querySelector(".vod-card");returnCard.focus({preventScroll:true});returnCard.click()');
+  await browser.evaluate('libraryResults.style.paddingBottom="1000px";libraryResultsScroll.scrollTop=240;window.returnScroll=libraryResultsScroll.scrollTop;window.returnCard=document.querySelector(".vod-card");returnCard.focus({preventScroll:true});returnCard.click()');
+  assert.equal(await browser.evaluate('returnScroll === 240 && document.scrollingElement.scrollHeight === innerHeight && scrollY === 0'), true, 'Overflow belongs to the results list and keeps the window fixed');
   await browser.wait('libraryDetail.open && libraryDetail.getAttribute("aria-busy")==="false"');
   await browser.evaluate('document.querySelector(".episode-button").click()');await browser.wait('tvVideo.currentTime>.5 && !tvVideo.paused');
-  await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(scrollY-returnScroll)<=1');
+  await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(libraryResultsScroll.scrollTop-returnScroll)<=1');
   assert.equal(await browser.evaluate('librarySite.value==="native" && libraryPage.textContent==="2 / 2" && document.querySelector("#libraryCategories .active").textContent==="电影" && document.querySelector("#libraryFilters select").value==="2026" && document.querySelector(".vod-card")===returnCard && document.activeElement===returnCard'),true,'Returning preserves the category, filters, page, original results, keyboard focus and scroll');
   await browser.evaluate('libraryResults.style.paddingBottom="";document.querySelector("#libraryCategories button").click()');await browser.wait('libraryPage.textContent==="1 / 2"');
   console.log('PASS: return to list keeps the exact category/filter/page and restores the original card and scroll');
@@ -233,9 +237,18 @@ async function run() {
   await browser.evaluate('document.getElementById("btnStopCast").click()');await browser.wait('!document.body.classList.contains("casting-active")');
   library.home=originalHome;library.detail=originalDetail;library.cloud.resolve=originalResolve;library.cloud.saveShare=originalSave;
   console.log('PASS: Quark share requiring drive save automatically saves the single episode and starts playback directly');
+  await browser.evaluate('librarySearch.value="接口测试";librarySearchForm.requestSubmit()');
+  await browser.wait('!libraryApiSearch.hidden && !libraryVerify.hidden');
+  await browser.click('#libraryApiSearch');
+  await browser.wait('libraryMatches.open && libraryMatchesTitle.textContent.includes("接口测试 · 点播接口") && libraryMatchesResults.querySelector("[data-key*=native]")');
+  await browser.evaluate('libraryMatchesResults.querySelector("[data-key*=native]").click()');
+  await browser.wait('libraryDetail.open && libraryEpisodes.querySelectorAll(".episode-button").length===2');
+  await browser.key('Escape');await browser.key('Escape');
+  await browser.wait('!libraryMatches.open && !libraryDetail.open');
+  await browser.evaluate('librarySearch.value=""');
   await browser.evaluate('document.getElementById("librarySite").value="discovery";document.getElementById("librarySite").dispatchEvent(new Event("change"))');
   await browser.wait('document.querySelector(".vod-card")?.dataset.key.includes("discovery")');assert.equal(await browser.evaluate('document.querySelectorAll("#libraryCategories button").length'),8);
-  await browser.evaluate('window.recommendation=document.querySelector("#libraryResults .vod-card");window.nextRecommendation=document.querySelectorAll("#libraryResults .vod-card")[1];libraryResults.style.paddingBottom="1000px";scrollTo(0,200);window.recommendationScroll=scrollY;recommendation.focus({preventScroll:true});recommendation.click()');
+  await browser.evaluate('window.recommendation=document.querySelector("#libraryResults .vod-card");window.nextRecommendation=document.querySelectorAll("#libraryResults .vod-card")[1];libraryResults.style.paddingBottom="1000px";libraryResultsScroll.scrollTop=200;window.recommendationScroll=libraryResultsScroll.scrollTop;recommendation.focus({preventScroll:true});recommendation.click()');
   await browser.wait('libraryMatches.open && !libraryDetail.open && !libraryMatchesCancel.hidden && libraryMatchesResults.textContent.includes("玩偶片源示例")');
   assert.ok(pendingSearch.length>0,'A slow source remains pending after fast/cloud results appear');
   await browser.evaluate('window.searchCard=document.querySelector("#libraryMatchesResults .vod-card");window.searchCard.focus()');
@@ -245,14 +258,14 @@ async function run() {
   assert.equal(await browser.evaluate('document.querySelector("#libraryResults .vod-card")===recommendation && librarySite.value==="discovery" && librarySearch.value==="" && document.querySelectorAll("#libraryCategories button").length===8'),true,'Finding sources leaves recommendations, filters and search input untouched');
   await browser.evaluate('Array.from(libraryMatchesResults.querySelectorAll(".vod-card")).find(card=>card.dataset.key.includes("native")).click()');await browser.wait('libraryDetail.open && libraryDetail.getAttribute("aria-busy")==="false" && document.querySelectorAll(".episode-button").length===2');
   await browser.key('Escape');await browser.wait('!libraryDetail.open && libraryMatches.open');await browser.key('Escape');await browser.wait('!libraryMatches.open');
-  assert.equal(await browser.evaluate('document.activeElement===recommendation && Math.abs(scrollY-recommendationScroll)<=1 && librarySite.value==="discovery"'),true,'Closing nested details and source results restores the original recommendation focus and scroll position');
+  assert.equal(await browser.evaluate('document.activeElement===recommendation && Math.abs(libraryResultsScroll.scrollTop-recommendationScroll)<=1 && librarySite.value==="discovery"'),true,'Closing nested details and source results restores the original recommendation focus and scroll position');
   const previousPending=pendingSearch.length;await browser.evaluate('nextRecommendation.click()');await browser.wait('libraryMatches.open && libraryMatchesTitle.textContent.includes("下一部推荐") && !libraryMatchesCancel.hidden');
   for(let i=0;i<100&&pendingSearch.length===previousPending;i++)await new Promise(r=>setTimeout(r,10));const nextPending=pendingSearch.length;assert.ok(nextPending>previousPending);await browser.key('Escape');await browser.wait('!libraryMatches.open');for(let i=0;i<100&&pendingSearch.at(-1)?.closed!==true;i++)await new Promise(r=>setTimeout(r,10));
   assert.equal(pendingSearch.at(-1).closed,true,'Closing a recommendation popup cancels slow upstream searches');assert.ok(nextPending>0);
   await browser.evaluate('recommendation.click()');await browser.wait('libraryMatches.open && Array.from(libraryMatchesResults.querySelectorAll(".vod-card")).some(card=>card.dataset.key.includes("native"))');
   await browser.evaluate('Array.from(libraryMatchesResults.querySelectorAll(".vod-card")).find(card=>card.dataset.key.includes("native")).click()');await browser.wait('libraryDetail.open && libraryDetail.getAttribute("aria-busy")==="false"');await browser.evaluate('document.querySelector(".episode-button").click()');
   await browser.wait('!libraryDetail.open && !libraryMatches.open && tvVideo.currentTime>.5 && !tvVideo.paused');assert.equal((await fetch(base+'/api/library/playback').then(r=>r.json())).playback.siteKey,'native');assert.equal(await browser.evaluate('librarySite.value==="discovery" && document.querySelector("#libraryResults .vod-card")===recommendation'),true);
-  await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(scrollY-recommendationScroll)<=1');
+  await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(libraryResultsScroll.scrollTop-recommendationScroll)<=1');
   assert.equal(await browser.evaluate('document.activeElement===recommendation && librarySite.value==="discovery" && document.querySelector("#libraryResults .vod-card")===recommendation'),true,'Return from a recommended video retains the recommendation page rather than the playing provider');
   await browser.evaluate('libraryResults.style.paddingBottom=""');
   const previousSearchCount=pendingSearch.length;await browser.evaluate('librarySearch.value="独立点播测试";document.getElementById("librarySearchForm").requestSubmit()');
@@ -276,9 +289,9 @@ async function run() {
   await browser.wait('document.querySelector(".vod-card .vod-match")?.textContent==="演员：Fixture Actor"');
   await browser.screenshot(path.resolve('data/ui-previews/search-actor-match.png'));await browser.evaluate('document.getElementById("libraryCancelSearch").click()');pendingSearch.forEach(value=>value.release());
   console.log('PASS: streamed exact-title priority retains focus and actor-name searches display the matched cast member');
-  await browser.evaluate('libraryResults.style.paddingBottom="1000px";scrollTo(0,230);window.searchReturnScroll=scrollY;window.searchReturnSite=librarySite.value;window.searchReturnCard=Array.from(document.querySelectorAll("#libraryResults .vod-card")).find(card=>card.dataset.key.includes("native"));searchReturnCard.click()');
+  await browser.evaluate('libraryResults.style.paddingBottom="1000px";libraryResultsScroll.scrollTop=230;window.searchReturnScroll=libraryResultsScroll.scrollTop;window.searchReturnSite=librarySite.value;window.searchReturnCard=Array.from(document.querySelectorAll("#libraryResults .vod-card")).find(card=>card.dataset.key.includes("native"));searchReturnCard.click()');
   await browser.wait('libraryDetail.open && libraryDetail.getAttribute("aria-busy")==="false"');await browser.evaluate('document.querySelector(".episode-button").click()');await browser.wait('tvVideo.currentTime>.5 && !tvVideo.paused');
-  await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(scrollY-searchReturnScroll)<=1');
+  await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(libraryResultsScroll.scrollTop-searchReturnScroll)<=1');
   assert.equal(await browser.evaluate('librarySite.value===searchReturnSite && librarySearch.value==="Fixture Actor" && librarySearchAll.checked && libraryCategories.hidden && document.activeElement===searchReturnCard && document.querySelector("#libraryResults .vod-card")===searchReturnCard'),true,'Cross-provider playback retains the submitted search, original browsing source, scope, result nodes and scroll');
   await browser.evaluate('libraryResults.style.paddingBottom=""');
   await browser.evaluate('document.getElementById("librarySite").value="native";document.getElementById("librarySite").dispatchEvent(new Event("change"))');
@@ -340,13 +353,13 @@ async function run() {
   await browser.evaluate('document.getElementById("btnStopCast").click()');await browser.wait('!document.body.classList.contains("casting-active")');
   await browser.click('[data-library-shelf=history]');await browser.wait('document.querySelectorAll(".collection-card").length>0');
   assert.ok(await browser.evaluate('document.getElementById("libraryCollectionList").textContent.includes("看到")'));
-  await browser.evaluate('libraryCollectionList.style.paddingBottom="1000px";scrollTo(0,210);window.historyReturnScroll=scrollY;window.historyReturnId=document.querySelector(".collection-open").dataset.collectionId;document.querySelector(".collection-open").click()');await browser.wait('tvVideo.currentTime>.5 && !tvVideo.paused');
-  await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(scrollY-historyReturnScroll)<=1 && document.activeElement?.dataset.collectionId===historyReturnId');
+  await browser.evaluate('libraryCollectionList.style.paddingBottom="1000px";libraryCollectionScroll.scrollTop=210;window.historyReturnScroll=libraryCollectionScroll.scrollTop;window.historyReturnId=document.querySelector(".collection-open").dataset.collectionId;document.querySelector(".collection-open").click()');await browser.wait('tvVideo.currentTime>.5 && !tvVideo.paused');
+  await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(libraryCollectionScroll.scrollTop-historyReturnScroll)<=1 && document.activeElement?.dataset.collectionId===historyReturnId');
   assert.equal(await browser.evaluate('document.querySelector("[data-library-shelf=history]").getAttribute("aria-pressed")==="true"'),true,'Resuming history returns to the same shelf and focused entry');
   await browser.evaluate('libraryCollectionList.style.paddingBottom=""');
   await browser.screenshot(path.resolve('data/ui-previews/library-history.png'));
   await browser.click('[data-library-shelf=favorites]');await browser.wait('document.querySelector(".collection-card strong")?.textContent==="独立点播测试"');
-  await browser.evaluate('libraryCollectionList.style.paddingBottom="1000px";scrollTo(0,200);window.collectionScroll=scrollY;window.collectionId=document.querySelector(".collection-open").dataset.collectionId;document.querySelector(".collection-open").click()');await browser.wait('libraryDetail.open && libraryDetail.getAttribute("aria-busy")==="false"');await browser.click('.episode-button');await browser.wait('tvVideo.currentTime>0.5 && !tvVideo.paused');await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(scrollY-collectionScroll)<=1 && document.activeElement?.dataset.collectionId===collectionId');
+  await browser.evaluate('libraryCollectionList.style.paddingBottom="1000px";libraryCollectionScroll.scrollTop=200;window.collectionScroll=libraryCollectionScroll.scrollTop;window.collectionId=document.querySelector(".collection-open").dataset.collectionId;document.querySelector(".collection-open").click()');await browser.wait('libraryDetail.open && libraryDetail.getAttribute("aria-busy")==="false"');await browser.click('.episode-button');await browser.wait('tvVideo.currentTime>0.5 && !tvVideo.paused');await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(libraryCollectionScroll.scrollTop-collectionScroll)<=1 && document.activeElement?.dataset.collectionId===collectionId');
   assert.equal(await browser.evaluate('document.querySelector("[data-library-shelf=favorites]").getAttribute("aria-pressed")==="true" && !libraryCollection.hidden'),true,'Return from favorites keeps the shelf, focus and scroll even when collection progress refreshes');
   await browser.evaluate('document.querySelector("[data-library-shelf=history]").click()');
   await browser.wait('!libraryCollectionSearch.hidden && document.querySelectorAll("#libraryCollectionList .collection-card").length>0');
@@ -393,9 +406,9 @@ async function run() {
   library.home = originalHome;
   console.log('PASS: compact header, persistent source switching, favorites/history, buffer track, outside-click dismissal, TV channel drawer/number tuning and verification actions');
   await browser.click('[data-library-nav=live]');await browser.wait('document.querySelector(".live-channel")');
-  await browser.evaluate('if(libraryLiveFavorites.classList.contains("active"))libraryLiveFavorites.click();libraryLiveGroup.value="新闻";libraryLiveGroup.dispatchEvent(new Event("change"));libraryLiveSearch.value="测试";libraryLiveSearch.dispatchEvent(new Event("input"));libraryChannelList.style.paddingBottom="1000px";scrollTo(0,220);window.liveReturnScroll=scrollY;window.liveReturnSource=libraryLiveSource.value;window.liveReturnButton=document.querySelector(".live-channel");liveReturnButton.click()');
+  await browser.evaluate('if(libraryLiveFavorites.classList.contains("active"))libraryLiveFavorites.click();libraryLiveGroup.value="新闻";libraryLiveGroup.dispatchEvent(new Event("change"));libraryLiveSearch.value="测试";libraryLiveSearch.dispatchEvent(new Event("input"));libraryChannelList.style.paddingBottom="1000px";libraryChannelScroll.scrollTop=220;window.liveReturnScroll=libraryChannelScroll.scrollTop;window.liveReturnSource=libraryLiveSource.value;window.liveReturnButton=document.querySelector(".live-channel");liveReturnButton.click()');
   await browser.wait('MobileTVPlayerState()?.protocol==="Live" && tvVideo.currentTime>.5 && !tvVideo.paused');await browser.evaluate('btnStopCast.click()');
-  await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(scrollY-liveReturnScroll)<=1');
+  await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(libraryChannelScroll.scrollTop-liveReturnScroll)<=1');
   assert.equal(await browser.evaluate('libraryLiveSource.value===liveReturnSource && libraryLiveGroup.value==="新闻" && libraryLiveSearch.value==="测试" && document.activeElement===liveReturnButton && !libraryLive.hidden'),true,'Return from live playback retains source, channel group, query, keyboard focus and scroll');
   await browser.evaluate('libraryChannelList.style.paddingBottom=""');
   console.log('PASS: return-to-list preserves recommendations, cross-provider searches, category filters/pages, history/favorites, subscriptions and live browsing state');

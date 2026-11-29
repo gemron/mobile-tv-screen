@@ -15,6 +15,7 @@ async function launcherExitRegression(){
 async function run(){
   await launcherExitRegression();
   let protectedRequests=0;
+  let verifiedFixture=false,searchRequests=0;
   const sandbox=fs.mkdtempSync(path.join(os.tmpdir(),'MobileTV source browser \u4e2d\u6587 '));
   const nestedPage=`<!doctype html><meta charset="utf-8"><div id="files"></div><script>
     const show=(name,next)=>{const e=document.createElement('div');e.className='file-click-wrap';e.title=name;e.textContent=name;e.ondblclick=next;document.getElementById('files').replaceChildren(e)};
@@ -23,6 +24,18 @@ async function run(){
   </script>`;
   const server=http.createServer((req,res)=>{
     res.setHeader('Content-Type','text/html; charset=utf-8');
+    if(req.url.startsWith('/vodsearch/')){
+      searchRequests++;
+      res.end(verifiedFixture?'<div class="module-search-item"><a title="Verified film" href="/detail/1">Verified film</a></div>':'<title>请稍候…</title><p>Cloudflare</p>');return;
+    }
+    if(req.url.startsWith('/vodshow/')){
+      const fromBrowser = String(req.headers['sec-fetch-mode'] || '') === 'cors' || String(req.headers['sec-fetch-site'] || '') === 'same-origin';
+      if (!verifiedFixture || !fromBrowser) {
+        res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8', 'cf-mitigated': 'challenge' });
+        res.end('<title>Just a moment...</title><p>Cloudflare</p>'); return;
+      }
+      res.end('<div class="module-item"><a title="Category film" href="/detail/2">Category film</a></div>'); return;
+    }
     if(req.url==='/geographic'){res.statusCode=403;res.end('<html><title>Blocked</title><body><pre>Access denied by geographic restriction</pre></body></html>');return;}
     if(req.url==='/protected'){if(req.headers['x-requested-with']!=='FixtureLogin'||req.headers.cookie!=='session=fixture'){res.statusCode=403;res.end('denied');return;}protectedRequests++;}
     if(/\.m3u8$/.test(req.url)){res.setHeader('Content-Type','application/vnd.apple.mpegurl');res.end('#EXTM3U\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST');return;}
@@ -60,6 +73,32 @@ async function run(){
     const closed=new Promise(resolve=>restored.socket.once('close',resolve));await restored.command('Browser.close');await closed;
     await restored.open(base+'/login');assert.equal(restored.visible,true,'Closing the browser does not prevent a later login action from reopening it');
     await new Promise(resolve=>setTimeout(resolve,500));assert.deepEqual(await restored.loginTokens(base+'/'),{accessToken:'fixture-access',refreshToken:'fixture-refresh'});
+    const searchUrl=base+'/vodsearch/-------------.html?wd=fixture&page=1';
+    await restored.open(searchUrl);
+    const catalog=require('../src/content/catalog');
+    const site=catalog.describeSite({api:'csp_WoGGGuard',ext:{siteUrl:base}},base,0);
+    site.cloud={};site.browser=restored;
+    assert.equal(await restored.readOpenedPage(base+'/another'),null);
+    await assert.rejects(catalog.category(site,{keyword:'fixture'}),error=>error.code==='SOURCE_VERIFY_REQUIRED');
+    verifiedFixture=true;
+    const {sessionId}=await restored.command('Target.attachToTarget',{targetId:restored.openedPage.targetId,flatten:true});
+    try {
+      await restored.command('Page.reload',{},sessionId);
+      let ready=false;
+      for(let i=0;i<50&&!ready;i++){
+        ready=(await restored.command('Runtime.evaluate',{expression:'document.readyState==="complete" && !!document.querySelector(".module-search-item")',returnByValue:true},sessionId)).result.value;
+        if(!ready)await new Promise(resolve=>setTimeout(resolve,100));
+      }
+      assert.ok(ready);
+    } finally {await restored.command('Target.detachFromTarget',{sessionId});}
+    const beforeRetry=searchRequests;
+    assert.equal((await catalog.category(site,{keyword:'fixture'})).list[0].title,'Verified film');
+    assert.equal(searchRequests,beforeRetry,'Retry reads the verified search tab without requesting the same challenge again');
+    assert.equal(await restored.readOpenedPage(searchUrl),null,'A later refresh requests fresh results');
+    assert.equal(restored.samePageUrl(searchUrl+'&__cf_chl_tk=abc123',searchUrl),true,'Cloudflare post-verification redirect query still matches the opened page');
+    assert.equal((await catalog.category(site,{id:'1',page:1})).list[0].title,'Category film','Subsequent category requests reuse the already-verified visible browser tab when Node HTTP gets a 428 challenge');
+    verifiedFixture=false;
+    await assert.rejects(catalog.category(site,{id:'2',page:1}),error=>error.code==='SOURCE_VERIFY_REQUIRED'&&error.status===428,'Expired verification inside the visible tab immediately reports 428');
     console.log('PASS: relative input becomes an absolute writable Edge profile, including spaces and Chinese characters; headless startup, navigation and shutdown work');
     console.log('PASS: browser parser headers, owned-profile token sync, cookie path scope and provider-only logout');
     console.log('PASS: orphaned-profile reconnect, concurrent startup, headless-to-visible login, manual close/reopen and preserved browser storage');

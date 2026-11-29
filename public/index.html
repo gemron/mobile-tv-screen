@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#f5f3ef" />
+  <meta name="theme-color" content="#edf5ff" />
   <title>投屏 · MobileTV</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/css/style.css" />
@@ -74,9 +74,12 @@
       <div class="library-source-switch"><label for="librarySavedSource">订阅</label><select class="library-select" id="librarySavedSource" aria-label="已保存的订阅地址"><option value="">添加订阅地址</option></select><button type="button" class="btn" id="libraryManageSources">片源管理</button><button type="button" class="btn" id="libraryAccounts">账号</button></div>
     </section>
     <div class="library-browse-bar"><nav class="library-shelves" aria-label="我的片库"><button type="button" class="active" data-library-shelf="browse" aria-pressed="true">浏览</button><button type="button" data-library-shelf="history" aria-pressed="false">播放历史 <span id="libraryHistoryCount">0</span></button><button type="button" data-library-shelf="favorites" aria-pressed="false">收藏 <span id="libraryFavoriteCount">0</span></button></nav><button type="button" class="text-button" id="libraryRetry">刷新</button></div>
-    <div class="library-status-row"><p class="library-status" id="libraryStatus" role="status" aria-live="polite">导入自己的配置后，在电脑浏览和播放。</p><button type="button" class="btn" id="libraryVerify" hidden>打开验证页面</button><button type="button" class="btn" id="libraryVerifyRetry" hidden>重试</button></div>
-    <section id="libraryCollection" aria-label="历史与收藏" hidden><div class="collection-heading"><p id="libraryCollectionNote"></p><div class="collection-tools"><input class="input-box collection-search" id="libraryCollectionSearch" type="search" maxlength="100" placeholder="搜索历史记录（片名 / 集数 / 频道）" aria-label="搜索历史与收藏" /><button type="button" class="text-button" id="libraryClearHistory" hidden>清空历史</button></div></div><div class="collection-grid" id="libraryCollectionList"></div></section>
-    <section id="libraryVod" aria-label="点播片库">
+    <div class="library-status-row"><p class="library-status" id="libraryStatus" role="status" aria-live="polite">导入自己的配置后，在电脑浏览和播放。</p><button type="button" class="btn" id="libraryApiSearch" hidden>用点播接口搜索</button><button type="button" class="btn" id="libraryVerify" hidden>打开验证页面</button><button type="button" class="btn" id="libraryVerifyRetry" hidden>重试</button></div>
+    <section class="library-pane" id="libraryCollection" aria-label="历史与收藏" hidden>
+      <div class="collection-heading"><p id="libraryCollectionNote"></p><div class="collection-tools"><input class="input-box collection-search" id="libraryCollectionSearch" type="search" maxlength="100" placeholder="搜索历史记录（片名 / 集数 / 频道）" aria-label="搜索历史与收藏" /><button type="button" class="text-button" id="libraryClearHistory" hidden>清空历史</button></div></div>
+      <div class="library-list-scroll" id="libraryCollectionScroll"><div class="collection-grid" id="libraryCollectionList"></div></div>
+    </section>
+    <section class="library-pane" id="libraryVod" aria-label="点播片库">
       <div class="library-toolbar vod-toolbar">
         <label class="library-source-choice"><span>浏览片源</span><select class="library-select" id="librarySite" aria-label="点播站点"></select></label>
         <form class="library-search" id="librarySearchForm"><div class="library-search-field"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search" /></svg><input class="input-box" id="librarySearch" type="search" maxlength="200" placeholder="搜索片名或演员" aria-label="搜索片名或演员" aria-keyshortcuts="/" /></div><label class="library-search-scope"><input id="librarySearchAll" type="checkbox" />搜索全部片源</label><button type="submit" class="btn btn-primary">搜索</button><button type="button" class="btn" id="libraryCancelSearch" hidden>停止</button></form>
@@ -87,13 +90,13 @@
       <nav class="library-categories" id="libraryCategories" aria-label="影片分类"></nav>
       <div class="library-filter-row" id="libraryFilters" hidden></div>
       <div class="library-filter-row schedule-filters" id="libraryScheduleFilters" hidden><label>比赛日期<select class="library-select" id="libraryMatchDate" aria-label="比赛日期"><option value="">全部日期</option></select></label><label>比赛状态<select class="library-select" id="libraryMatchStatus" aria-label="比赛状态"><option value="">全部状态</option><option value="live">直播中</option><option value="upcoming">未开始</option><option value="finished">已结束</option></select></label><span>同日直播优先，再按开赛时间排列</span></div>
-      <div class="vod-grid" id="libraryResults"><div class="library-empty">先导入影视配置，选择一个已适配的站点。</div></div>
+      <div class="library-list-scroll" id="libraryResultsScroll"><div class="vod-grid" id="libraryResults"><div class="library-empty">先导入影视配置，选择一个已适配的站点。</div></div>
       <div class="library-pager" id="libraryPager" hidden><button class="btn" id="libraryPrevious">上一页</button><span id="libraryPage"></span><button class="btn" id="libraryMore">下一页</button></div>
     </section>
-    <section id="libraryLive" aria-label="直播频道" hidden>
+    <section class="library-pane" id="libraryLive" aria-label="直播频道" hidden>
       <div class="live-welcome"><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg><p id="libraryLiveHint">N / P 换台 · 数字选台 · C 频道表</p><button class="btn" id="libraryLiveResume" hidden>继续观看</button></div>
       <div class="library-toolbar live-toolbar"><select class="library-select" id="libraryLiveSource" aria-label="直播源"></select><select class="library-select" id="libraryLiveGroup" aria-label="频道分组"><option value="">全部分组</option></select><button class="btn" id="libraryLiveFavorites" aria-pressed="false">☆ 收藏频道</button><button class="btn" id="libraryLiveRefresh">刷新频道</button><div class="library-search"><input class="input-box" id="libraryLiveSearch" type="search" placeholder="频道名称 / 编号" aria-label="搜索直播频道" /></div></div>
-      <div class="live-channel-grid" id="libraryChannelList"><p class="library-empty">导入配置并选择直播源</p></div>
+      <div class="library-list-scroll" id="libraryChannelScroll"><div class="live-channel-grid" id="libraryChannelList"><p class="library-empty">导入配置并选择直播源</p></div></div>
       <div class="library-pager"><button class="btn" id="libraryMoreChannels" hidden>更多频道</button></div>
     </section>
   </main>
@@ -150,6 +153,7 @@
   </dialog>
 
   <section class="player-stage" id="playerStage" tabindex="-1" aria-label="大屏播放器">
+    <div class="player-window-drag" aria-hidden="true"></div>
     <aside class="live-channel-drawer" id="libraryChannelDrawer" aria-label="正在播放的频道表" hidden><div class="live-drawer-heading"><h2>频道表</h2><button type="button" class="icon-btn" id="libraryCloseChannels" aria-label="关闭频道表">×</button></div><input class="input-box" id="libraryDrawerSearch" type="search" aria-label="查找频道" placeholder="频道名称 / 编号" /><select class="library-select" id="libraryDrawerGroup" aria-label="筛选频道分组"><option value="">全部分组</option></select><div class="live-drawer-list" id="libraryDrawerList"></div><p class="field-hint">↑ ↓ 选择 · Enter 换台 · Esc 关闭</p></aside><div class="live-channel-osd" id="libraryChannelOsd" role="status" hidden></div>
     <div class="media-viewport" id="mediaViewport"><video id="tvVideo" playsinline preload="auto" crossorigin="anonymous"></video><video id="tvMirrorVideo" playsinline autoplay muted></video><img id="tvImage" alt="投屏图片" /><div class="audio-stage" id="audioStage"><div class="audio-disc"><svg class="icon"><use href="/icons.svg#volume" /></svg></div><h2 id="audioTitle">音频投屏中</h2><p id="audioArtist"></p></div><div class="buffering-pill" id="bufferingPill" role="status">正在加载内容…</div></div>
     <div class="player-top-hud">
@@ -176,26 +180,78 @@
     </div>
   </section>
 
-  <dialog class="app-dialog" id="settingsDialog" aria-labelledby="settingsTitle"><div class="dialog-heading"><div><span class="eyebrow">MAKE IT YOURS</span><h2 id="settingsTitle">设备设置</h2></div><button class="icon-btn" id="btnCloseSettings" aria-label="关闭设备设置"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><label class="field-label" for="deviceNameInput">大屏名称</label><div class="device-name-row"><input class="input-box" id="deviceNameInput" type="text" maxlength="40" placeholder="为大屏起个名字" /><button class="btn btn-primary" id="btnSaveName">保存</button></div><label class="field-label" for="ipSelect">连接网络</label><select class="input-box network-select" id="ipSelect" title="选择局域网网卡"></select><p class="field-hint">选择与手机处于同一 Wi-Fi 的网络地址。</p><div class="settings-tests"><h3>连接检测</h3><p>播放一段本地示例，检查播放器是否正常。</p><div class="quick-actions"><button class="btn" id="btnTestDlna">测试 DLNA</button><button class="btn" id="btnTestAirplay">测试 AirPlay</button></div></div></dialog>
+  <dialog class="app-dialog" id="settingsDialog" aria-labelledby="settingsTitle">
+    <div class="dialog-heading"><div><span class="eyebrow">MAKE IT YOURS</span><h2 id="settingsTitle">设备设置</h2></div><button class="icon-btn" id="btnCloseSettings" aria-label="关闭设备设置"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div>
+    <label class="field-label" for="deviceNameInput">大屏名称</label>
+    <div class="device-name-row"><input class="input-box" id="deviceNameInput" type="text" maxlength="40" placeholder="为大屏起个名字" /><button class="btn btn-primary" id="btnSaveName">保存</button></div>
+    <label class="field-label" for="ipSelect">连接网络</label>
+    <select class="input-box network-select" id="ipSelect" title="选择局域网网卡"></select>
+    <p class="field-hint">选择与手机处于同一 Wi-Fi 的网络地址。</p>
+    <section class="settings-updates" id="desktopUpdates" aria-labelledby="updatesTitle" hidden>
+      <div class="settings-updates-row">
+        <div><h3 id="updatesTitle">软件更新</h3><p class="field-hint" id="updateVersion"></p></div>
+        <button class="btn" id="btnUpdateAction" type="button">检查更新</button>
+      </div>
+      <progress id="updateProgress" max="100" aria-label="更新下载进度" hidden></progress>
+      <p class="field-hint" id="updateStatus" role="status" hidden></p>
+      <div class="settings-update-links">
+        <button class="text-button" id="btnUpdateNotes" type="button" hidden>查看发布说明</button>
+        <button class="text-button" id="btnUpdateRecheck" type="button" hidden>重新检查</button>
+      </div>
+    </section>
+    <div class="settings-tests"><h3>连接检测</h3><p>播放一段本地示例，检查播放器是否正常。</p><div class="quick-actions"><button class="btn" id="btnTestDlna">测试 DLNA</button><button class="btn" id="btnTestAirplay">测试 AirPlay</button></div></div>
+  </dialog>
 <dialog class="app-dialog subtitle-dialog" id="subtitleDialog" aria-labelledby="subtitleTitle" aria-busy="false">
-  <div class="dialog-heading"><div><h2 id="subtitleTitle">字幕</h2><p class="field-hint">选择语言，调整时间与字号</p></div><button class="icon-btn" id="subtitleClose" aria-label="关闭字幕面板">×</button></div>
-  <div class="subtitle-layout"><section class="subtitle-local" aria-label="当前视频字幕">
-  <div class="subtitle-current"><div><span>当前字幕</span><strong id="subtitleCurrent">字幕已关闭</strong></div><button type="button" class="btn" id="subtitleOff">关闭字幕</button></div>
-  <div class="subtitle-adjust"><label>字幕延迟（秒）<input class="input-box" id="subtitleDelay" type="number" min="-300" max="300" step="0.1" value="0" /></label><label>字号<input id="subtitleSize" type="range" min="14" max="64" value="26" /></label></div>
-  <section class="embedded-subtitles"><div class="embedded-subtitle-heading"><strong>内置字幕</strong><button class="text-button" id="subtitleEmbeddedRead" type="button">刷新轨道</button></div><div class="subtitle-embedded-progress"><p id="subtitleEmbeddedStatus" role="status"></p><button class="text-button" id="subtitleEmbeddedCancel" type="button" hidden>取消</button></div><div id="subtitleEmbedded" class="subtitle-list"></div></section>
-  <div class="subtitle-list" id="subtitleSources" aria-label="片源附带字幕"></div>
-  <details><summary>本地文件 / 字幕链接</summary><div class="subtitle-file"><input id="subtitleFile" type="file" accept=".srt,.vtt,.ass,.ssa,.zip" aria-label="选择本地字幕文件" /></div><form class="subtitle-form" id="subtitleUrlForm"><input class="input-box" id="subtitleUrl" type="url" placeholder="https://…/字幕.srt" aria-label="字幕链接" /><button class="btn" type="submit">加载</button></form><p class="field-hint">支持 SRT、VTT、ASS、SSA、ZIP；ASS 保留对白和时间。</p></details>
-  </section><section class="subtitle-online" aria-label="在线字幕搜索"><div class="embedded-subtitle-heading"><strong>在线搜索</strong><span class="field-hint" id="subtitleProvider">免费字幕</span></div>
-  <form class="subtitle-form" id="subtitleSearch"><input class="input-box" id="subtitleKeyword" type="search" placeholder="搜索片名、季集编号…" aria-label="字幕搜索词" maxlength="200" /><button class="btn btn-primary" type="submit">搜索字幕</button></form>
-  <div class="subtitle-status-row"><p id="subtitleStatus" role="status"></p><button class="btn" id="subtitleCancel" type="button" hidden>取消</button></div>
-  <div class="subtitle-list" id="subtitleResults" aria-label="字幕搜索结果"></div><button class="btn" type="button" id="subtitleMore" hidden>更多结果</button>
-  <details id="subtitleTokenSettings"><summary>搜索设置（可选）</summary><p class="field-hint" id="subtitleTokenStatus"></p><form class="subtitle-form" id="subtitleTokenForm"><input class="input-box" id="subtitleToken" type="password" autocomplete="off" maxlength="32" aria-label="Assrt Token" placeholder="可选：Assrt Token" /><button class="btn" type="submit">保存</button></form><button class="text-button" type="button" id="subtitleResetToken">恢复默认搜索</button><p class="field-hint">优先使用本机或订阅的 assrt Token，没有时使用迅雷免费接口。<a href="https://assrt.net/user/logon.xml" target="_blank" rel="noreferrer">获取自己的 Token</a></p></details>
-  <p class="field-hint subtitle-attribution">搜索服务：<a href="https://assrt.net/" target="_blank" rel="noreferrer">Assrt</a> / <a href="https://www.xunlei.com/" target="_blank" rel="noreferrer">迅雷字幕</a>。仅搜索时发送关键词。</p>
-  </section></div>
+  <div class="dialog-heading">
+    <div class="subtitle-current"><h2 id="subtitleTitle">字幕</h2><span id="subtitleCurrent">字幕已关闭</span></div>
+    <div class="subtitle-heading-actions"><button type="button" class="btn" id="subtitleOff">启用字幕</button><button type="button" class="icon-btn" id="subtitleClose" aria-label="关闭字幕面板"><svg class="icon" aria-hidden="true"><use href="/icons.svg#close" /></svg></button></div>
+  </div>
+  <div class="subtitle-tabs" role="tablist" aria-label="字幕设置">
+    <button type="button" role="tab" id="subtitleTabTracks" aria-controls="subtitlePanelTracks" aria-selected="true" autofocus>轨道</button>
+    <button type="button" role="tab" id="subtitleTabSearch" aria-controls="subtitlePanelSearch" aria-selected="false" tabindex="-1">搜索</button>
+    <button type="button" role="tab" id="subtitleTabImport" aria-controls="subtitlePanelImport" aria-selected="false" tabindex="-1">导入</button>
+    <button type="button" role="tab" id="subtitleTabStyle" aria-controls="subtitlePanelStyle" aria-selected="false" tabindex="-1">样式</button>
+  </div>
+  <div class="subtitle-status-row"><p id="subtitleStatus" role="status"></p><button class="text-button" id="subtitleCancel" type="button" hidden>取消</button></div>
+  <section class="subtitle-panel" id="subtitlePanelTracks" role="tabpanel" aria-labelledby="subtitleTabTracks">
+    <section id="subtitleSourceSection" hidden><h3 class="subtitle-section-title">片源附带</h3><div class="subtitle-list" id="subtitleSources"></div></section>
+    <div class="embedded-subtitle-heading"><h3 class="subtitle-section-title">内置轨道</h3><button class="text-button" id="subtitleEmbeddedRead" type="button">刷新</button></div>
+    <div class="subtitle-embedded-progress"><p id="subtitleEmbeddedStatus" role="status"></p><button class="text-button" id="subtitleEmbeddedCancel" type="button" hidden>取消</button></div>
+    <div id="subtitleEmbedded" class="subtitle-list"></div>
+  </section>
+  <section class="subtitle-panel" id="subtitlePanelSearch" role="tabpanel" aria-labelledby="subtitleTabSearch" hidden>
+    <form class="subtitle-form" id="subtitleSearch"><input class="input-box" id="subtitleKeyword" type="search" placeholder="片名或季集编号" aria-label="字幕搜索词" maxlength="200" /><button class="btn btn-primary" type="submit">搜索字幕</button></form>
+    <div class="subtitle-list" id="subtitleResults" aria-label="字幕搜索结果"></div><button class="btn" type="button" id="subtitleMore" hidden>更多结果</button>
+    <details id="subtitleTokenSettings">
+      <summary>搜索设置 <span id="subtitleProvider">免费字幕</span></summary>
+      <p class="field-hint" id="subtitleTokenStatus"></p>
+      <form class="subtitle-form" id="subtitleTokenForm"><input class="input-box" id="subtitleToken" type="password" autocomplete="off" maxlength="32" aria-label="Assrt Token" placeholder="选填 Assrt Token" /><button class="btn" type="submit">保存</button></form>
+      <button class="text-button" type="button" id="subtitleResetToken">恢复默认搜索</button>
+      <p class="field-hint">搜索服务由 <a href="https://assrt.net/user/logon.xml" target="_blank" rel="noreferrer">Assrt</a> 和 <a href="https://www.xunlei.com/" target="_blank" rel="noreferrer">迅雷字幕</a> 提供。仅搜索时发送关键词。</p>
+    </details>
+  </section>
+  <section class="subtitle-panel" id="subtitlePanelImport" role="tabpanel" aria-labelledby="subtitleTabImport" hidden>
+    <label class="subtitle-file" for="subtitleFile"><span>本地文件</span><input id="subtitleFile" type="file" accept=".srt,.vtt,.ass,.ssa,.zip" /></label>
+    <form class="subtitle-form" id="subtitleUrlForm"><input class="input-box" id="subtitleUrl" type="url" placeholder="https://…/字幕.srt" aria-label="字幕链接" /><button class="btn" type="submit">加载链接</button></form>
+    <div class="subtitle-list" id="subtitleImportResults" aria-label="导入的字幕文件"></div>
+    <p class="field-hint">支持 SRT、VTT、ASS、SSA 和 ZIP。</p>
+  </section>
+  <section class="subtitle-panel" id="subtitlePanelStyle" role="tabpanel" aria-labelledby="subtitleTabStyle" hidden>
+    <div class="subtitle-preview" id="subtitlePreview" data-position="bottom" aria-hidden="true"><span>字幕预览 Aa</span></div>
+    <div class="subtitle-adjust">
+      <label>位置<select class="input-box" id="subtitlePosition"><option value="bottom">下方</option><option value="middle">居中</option><option value="top">上方</option></select></label>
+      <label>字体<select class="input-box" id="subtitleFont"><option value="system">系统默认</option><option value="serif">宋体</option><option value="kai">楷体</option><option value="mono">等宽</option></select></label>
+      <label>字号<input id="subtitleSize" type="range" min="14" max="64" value="26" /><span id="subtitleSizeValue" aria-hidden="true">26 px</span></label>
+      <label>背景<input id="subtitleBackground" type="range" min="0" max="100" step="5" value="0" /><span id="subtitleBackgroundValue" aria-hidden="true">透明</span></label>
+      <label>延迟（秒）<input class="input-box" id="subtitleDelay" type="number" min="-300" max="300" step="0.1" value="0" /></label>
+    </div>
+    <p class="field-hint" id="subtitleImageStyleNote" hidden>图像字幕按原图合入画面。此处设置用于文字字幕。</p>
+  </section>
 </dialog>
   <dialog class="app-dialog keyboard-dialog" id="keyboardDialog" aria-labelledby="keyboardTitle"><div class="dialog-heading"><div><span class="eyebrow">AT YOUR FINGERTIPS</span><h2 id="keyboardTitle">键盘快捷键</h2></div><button class="icon-btn" id="btnCloseKeyboard" aria-label="关闭快捷键帮助"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="shortcut-list"><div><span>播放 / 暂停</span><span><kbd>Space</kbd> <kbd>K</kbd></span></div><div><span>后退 / 前进 10 秒</span><span><kbd>←</kbd> <kbd>→</kbd></span></div><div><span>调节音量</span><span><kbd>↓</kbd> <kbd>↑</kbd></span></div><div><span>上一集 / 上一台</span><kbd>P</kbd></div><div><span>下一集 / 下一台</span><kbd>N</kbd></div><div><span>静音 / 取消静音</span><kbd>M</kbd></div><div><span>进入 / 退出全屏</span><kbd>F</kbd></div><div><span>字幕搜索与选择</span><kbd>S</kbd></div><div><span>收起面板 / 退出全屏</span><kbd>Esc</kbd></div><div><span>查看快捷键</span><kbd>?</kbd></div></div><p class="field-hint">Tab 切换操作，Enter 确认。播放快捷键在投屏时生效。</p></dialog>
   <button class="log-backdrop" id="logBackdrop" aria-label="关闭连接诊断" hidden></button><aside class="log-drawer" id="logDrawer" role="dialog" aria-modal="true" aria-hidden="true" aria-label="连接诊断"><div class="log-header"><div><span class="eyebrow">CONNECTION</span><h2>连接诊断</h2></div><button class="icon-btn" id="btnCloseLogs" aria-label="关闭连接诊断"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="log-body" id="logBody"></div></aside>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/js/ui.js"></script><script src="/vendor/hls/hls.min.js"></script><script src="/vendor/mpegts/mpegts.js"></script><script src="/js/danmaku.js"></script><script src="/js/subtitles.js"></script><script src="/js/media-tracks.js"></script><script src="/js/remux-player.js"></script><script src="/js/tv.js"></script><script src="/js/player-controls.js"></script><script src="/js/artwork.js"></script><script src="/js/library.js"></script><script src="/js/skip-segments.js"></script><script src="/js/adfilter.js"></script>
+  <script src="/js/updates.js"></script>
 </body>
 </html>

@@ -1,7 +1,6 @@
-const cheerio=require('cheerio');
 const {createHash}=require('crypto');
 const {resource,postResource}=require('../http');
-const {json,webUrl,cleanHeaders}=require('../format');
+const {json,webUrl,cleanHeaders,loadMarkup}=require('../format');
 const {extract}=require('../literals');
 const {openUpstreamStream}=require('../../services/proxy');
 const desktop='Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -37,7 +36,7 @@ async function list(site,{id='',page=1,keyword='',filters={}}={},signal){
     else data=await get(proxy,'/api/room/list?page='+page+'&type='+encodeURIComponent(filters.cateId||rule.filter_def?.[id||'yl']?.cateId||({yl:'yqk',PCgame:'LOL',djry:'TVgame',syxx:'wzry'}[id])||'yqk'),signal);
     items=(data.data?.list||[]).map(i=>({vod_id:String(i.rid||i.roomId),vod_name:i.roomName,vod_pic:i.roomSrc,vod_remarks:i.nickname}));count=items.length>=20?Number(page)+1:Number(page);
   }else if(kind==='xiaobei'){
-    if(keyword){const r=await resource(new URL('/search/index?key='+encodeURIComponent(keyword),api).href,{headers:site.headers,signal}),$=cheerio.load(r.text);items=$('.list-con .items').map((_,e)=>({vod_id:$(e).find('a').attr('href'),vod_name:$(e).find('.text').text(),vod_pic:$(e).find('mip-img,img').attr('src'),vod_remarks:$(e).find('.time').text()})).get();}
+    if(keyword){const r=await resource(new URL('/search/index?key='+encodeURIComponent(keyword),api).href,{headers:site.headers,signal}),$=loadMarkup(r.text);items=$('.list-con .items').map((_,e)=>({vod_id:$(e).find('a').attr('href'),vod_name:$(e).find('.text').text(),vod_pic:$(e).find('mip-img,img').attr('src'),vod_remarks:$(e).find('.time').text()})).get();}
     else{data=await get(proxy,'/list/mip-data?typeId='+encodeURIComponent(id||'2')+'&page='+page+'&callback=',signal);items=(data.data?.items||[]).map(i=>({vod_id:String(i.video_id),vod_name:i.name,vod_pic:i.image,vod_remarks:i.duration_string}));count=items.length?Number(page)+1:Number(page);}
   }else if(kind==='bililive'){
     data=await biliApi(site,'/xlive/web-interface/v1/webMain/getList?platform=web',signal);
@@ -53,7 +52,7 @@ async function detail(site,id,signal){
   let kind=site.adapter,room=id;if(kind==='alllive'){const split=id.indexOf(':');kind=id.slice(0,split);room=id.slice(split+1);}
   const api=site.adapter==='alllive'?bases[kind]:site.api,proxy={...site,api};let title=room,picture='',description='';
   if(kind==='xiaobei'){
-    const url=webUrl(/^\//.test(room)?room:'/play/'+room,api),r=await resource(url,{headers:site.headers,signal}),$=cheerio.load(r.text);
+    const url=webUrl(/^\//.test(room)?room:'/play/'+room,api),r=await resource(url,{headers:site.headers,signal}),$=loadMarkup(r.text);
     title=$('h1,.video-title,.play-title').first().text()||$('title').text();picture=$('mip-img,img').first().attr('src')||'';
     return {vod_id:id,vod_name:title,vod_pic:picture,lines:[{name:'视频',episodes:[{name:'播放',id:url}]}]};
   }
@@ -107,7 +106,7 @@ async function checkFlv(url, headers, signal) {
 }
 async function resolve(site,episode,signal){
   if(site.adapter==='xiaobei'){
-    const r=await resource(episode.id,{headers:{...site.headers,'user-agent':mobile},signal}),$=cheerio.load(r.text),url=$('#videoWrap').attr('video-src')||$('video,source').attr('src');
+    const r=await resource(episode.id,{headers:{...site.headers,'user-agent':mobile},signal}),$=loadMarkup(r.text),url=$('#videoWrap').attr('video-src')||$('video,source').attr('src');
     if(!url)throw new Error('兔小贝未返回媒体地址');return {url:webUrl(url,r.url),parse:0,header:site.headers};
   }
   const [kind,...rest]=episode.id.split(':'),id=rest.join(':'),proxy={...site,api:bases[kind]||site.api};

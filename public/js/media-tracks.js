@@ -3,23 +3,24 @@
   const $=id=>document.getElementById(id),video=$('tvVideo');
   let state=null,data=null,identity='',movie='',probe=null,selected=null,windowRange=null,captionRequest=null,serial=0,retryAt=0;
   const language={jpn:'日语',ja:'日语',chi:'中文',zho:'中文',zh:'中文',eng:'英语',en:'英语',yue:'粤语',kor:'韩语',fra:'法语',und:'未标注语言'};
+  const codecNames = { hdmv_pgs_subtitle: 'PGS', dvd_subtitle: 'VobSub', dvb_subtitle: 'DVB', subrip: 'SRT', mov_text: 'MOV Text' };
   const position=()=>window.MobileTVPlaybackPosition?.()||video.currentTime||0;
   const message=(text,error=false)=>{ $('mediaTracksStatus').textContent=text;$('mediaTracksStatus').classList.toggle('error',error); };
   const captionMessage=(text='',busy=false,error=false)=>{const status=$('subtitleEmbeddedStatus');status.textContent=text;status.classList.toggle('error',error);status.parentElement.setAttribute('aria-busy',String(busy));$('subtitleEmbeddedCancel').hidden=!busy;};
-  const label=(t,index)=>[t.title||language[t.language]||t.language||`轨道 ${index+1}`,t.codec.toUpperCase(),t.channels?(t.channels===6?'5.1 声道':t.channels===2?'立体声':t.channels+' 声道'):t.forced?'强制字幕':''].filter(Boolean).join(' · ');
+  const label=(t,index)=>[t.title||language[t.language]||t.language||`轨道 ${index+1}`,codecNames[t.codec]||t.codec.toUpperCase(),t.channels?(t.channels===6?'5.1 声道':t.channels===2?'立体声':t.channels+' 声道'):t.forced?'强制字幕':''].filter(Boolean).join(' · ');
   const element=(tag,text,className)=>{const e=document.createElement(tag);e.textContent=text;if(className)e.className=className;return e;};
   async function request(route,body,signal) {
     const response=await fetch('/api/media/'+route,{...(body===undefined?{}:{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}),signal});
     const result=await response.json();signal?.throwIfAborted();if(!response.ok)throw new Error(result.error||'轨道读取失败');return result;
   }
   function display(values) { window.MobileTVPlayerDisplay?.({...values,sessionId:state?.sessionId}); }
-  function off() { captionRequest?.abort();captionRequest=null;selected=null;windowRange=null;retryAt=0;captionMessage();if(state?.burnSubtitle!=null)display({burnSubtitle:null});render(); }
+  function off({keepBurn = false} = {}) { captionRequest?.abort();captionRequest=null;selected=null;windowRange=null;retryAt=0;captionMessage();if(!keepBurn&&state?.burnSubtitle!=null)display({burnSubtitle:null});render(); }
   function render() {
     const select=$('mediaAudioTrack');select.replaceChildren(new Option('自动音轨',''));
     (data?.audio||[]).forEach((t,index)=>select.append(new Option(`${index+1} · ${label(t,index)}`,String(index))));
     select.disabled=!data?.audio?.length;select.value=state?.audioTrack==null?'':String(state.audioTrack);
     const list=$('subtitleEmbedded');list.replaceChildren();
-    if(!data){list.append(element('p','点击“读取内置轨道”查看文件中的音轨与字幕。','field-hint'));return;}
+    if(!data){list.append(element('p','可刷新读取此文件的内置字幕。','field-hint'));return;}
     if(!data.subtitles.length)list.append(element('p','此文件没有可切换的内置字幕流；已压在画面上的字幕无法关闭。','field-hint'));
     data.subtitles.forEach((t,index)=>{
       const button=element('button','','subtitle-result');button.type='button';
@@ -51,15 +52,17 @@
     probe={controller,promise};return promise;
   }
   async function choose(track,index) {
-    off();selected={...track,name:label(track,index)};render();
+    off({keepBurn:track.kind==='image'});selected={...track,name:label(track,index)};render();
     if(track.kind==='image'){
-      const status=$('subtitleEmbeddedStatus');status.replaceChildren(element('span','此字幕需要视频转码，可能增加 CPU 占用。'));
+      const session=state?.sessionId;
+      const status=$('subtitleEmbeddedStatus');status.replaceChildren(element('span','兼容播放会把字幕合入画面，输出最高 1080p、30 帧/秒。'));
       const accept=element('button','启用图像字幕兼容播放','btn');accept.type='button';accept.addEventListener('click',()=>{
-        if(!selected||selected.index!==track.index)return;
-        display({burnSubtitle:index,streamMode:'transcode'});window.MobileTVSubtitles?.showEmbeddedImage(selected.name);$('subtitleDialog').close();
+        if(!selected||selected.index!==track.index||session!==state?.sessionId)return;
+        if(state.burnSubtitle!==index)display({burnSubtitle:index,streamMode:'transcode'});
+        window.MobileTVSubtitles?.showEmbeddedImage(selected.name);$('subtitleDialog').close();
       });status.append(accept);return;
     }
-    if(state.burnSubtitle!=null)display({burnSubtitle:null});await captions(true);
+    await captions(true);
   }
   async function captions(close=false,{targetPosition,exact=false}={}) {
     if(!selected||selected.kind!=='text')return;

@@ -4,8 +4,6 @@ const fs = require('fs');
 const { execFile, spawn } = require('child_process');
 const express = require('express');
 const cors = require('cors');
-const multer = require('multer');
-const QRCode = require('qrcode');
 const { WebSocketServer, WebSocket } = require('ws');
 
 const castState = require('./services/castState');
@@ -31,20 +29,22 @@ if (!fs.existsSync(UPLOAD_DIR)) {
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 }
 
-// Configure streaming disk upload with automatic bounded cleanup
-const storage = multer.diskStorage({
-  destination: (_, __, cb) => cb(null, UPLOAD_DIR),
-  filename: (_, file, cb) => {
-    const ext = path.extname(file.originalname || '') || '.bin';
-    const safeName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
-    cb(null, safeName);
-  },
-});
-
-const upload = multer({
-  storage,
-  limits: { fileSize: 2 * 1024 * 1024 * 1024 }, // up to 2GB local LAN video cast
-});
+let acceptMediaUpload;
+function receiveMediaUpload(req, res, next) {
+  if (!acceptMediaUpload) {
+    const multer = require('multer');
+    const storage = multer.diskStorage({
+      destination: (_, __, cb) => cb(null, UPLOAD_DIR),
+      filename: (_, file, cb) => {
+        const ext = path.extname(file.originalname || '') || '.bin';
+        const safeName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+        cb(null, safeName);
+      },
+    });
+    acceptMediaUpload = multer({ storage, limits: { fileSize: 2 * 1024 * 1024 * 1024 } }).single('file');
+  }
+  return acceptMediaUpload(req, res, next);
+}
 
 function cleanupOldUploads(maxFiles = 12) {
   try {
@@ -208,7 +208,7 @@ async function createAppServer(options = {}) {
     const mobileUrl = `http://${primaryIp}:${port}/mobile.html`;
     let qrDataUrl = '';
     try {
-      qrDataUrl = await QRCode.toDataURL(mobileUrl, {
+      qrDataUrl = await require('qrcode').toDataURL(mobileUrl, {
         margin: 1,
         width: 240,
         color: { dark: '#0f172a', light: '#ffffff' },
@@ -359,7 +359,7 @@ async function createAppServer(options = {}) {
   });
 
   // Mobile local photo / video / audio upload & immediate cast
-  app.post('/api/upload', upload.single('file'), (req, res) => {
+  app.post('/api/upload', receiveMediaUpload, (req, res) => {
     if (!req.file) {
       res.status(400).json({ error: '未接收到文件' });
       return;
@@ -446,6 +446,7 @@ async function createAppServer(options = {}) {
     subtitles.reset(['IDLE', 'STOPPED'].includes(snap.status) ? null : snap.sessionId);
     proxyRouter.originalCache.setMedia(snap.url, snap.status);
     proxyRouter.mediaTracks.setState(snap);
+    proxyRouter.stopStaleSubtitleBurns(snap);
     broadcastWs({ type: 'state', data: snap });
   };
   const onProgress = (prog) => {
@@ -577,6 +578,7 @@ async function createAppServer(options = {}) {
     tvboxService,
     bilibiliService,
     async close() {
+      proxyRouter.closeRemuxBuffers();
       await libraryRouter.library.close();
       await proxyRouter.adFilter.close();
       proxyRouter.mediaCache.clear();

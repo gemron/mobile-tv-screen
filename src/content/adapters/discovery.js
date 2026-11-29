@@ -1,7 +1,6 @@
 const { resource } = require('../http');
-const { json, webUrl } = require('../format');
+const { json, webUrl, loadMarkup } = require('../format');
 const { extract } = require('../literals');
-const cheerio = require('cheerio');
 const douban = require('./douban');
 function describe(raw) {
   const name = /^csp_(DouDou|Douban|Sssp)(?:Guard)?$/.exec(raw.api)?.[1]; if (!name) return null;
@@ -25,7 +24,7 @@ async function detail(site, id, signal) {
   if (site.plugin === 'Sssp') return { vod_id: id, vod_name: '随机短视频', lines: [{ name: '短视频', episodes: Array.from({ length: 100 }, (_, i) => ({ name: '第 ' + (i + 1) + ' 条', id })) }] };
   const cached = site.discoveryCards?.get(id); if (cached) return { ...cached, lines: [] };
   const response = await resource(webUrl(id, site.api), { headers: site.headers, signal });
-  const $ = cheerio.load(response.text), title = $('#content h1 span[property="v:itemreviewed"]').text() || $('h1').first().text();
+  const $ = loadMarkup(response.text), title = $('#content h1 span[property="v:itemreviewed"]').text() || $('h1').first().text();
   return { vod_id: id, vod_name: title, vod_pic: $('#mainpic img').attr('src'), vod_content: $('#link-report').text().trim(), searchTitle: title.replace(/\s*\(\d{4}\).*$/, '').trim(), lines: [] };
 }
 async function resolve(site, episode, signal) {

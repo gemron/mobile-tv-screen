@@ -13,7 +13,7 @@
 
 [下载安装包](https://github.com/gemron/mobile-tv-screen/releases/latest) · [使用指南](#快速开始) · [常见问题](#常见问题) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/gemron/mobile-tv-screen/issues)
 
-当前版本 **1.5.1**（2026-11-26）重做了投屏首页、片库、播放器和手机遥控，提供 Windows x64 离线安装包、在线安装器和便携 ZIP。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.5.1)
+当前版本 **1.5.3**（2026-11-29）支持桌面更新检查、国内 npm 镜像下载、字幕样式调节和窗口拖动。Windows 安装包和便携 ZIP 由 GitHub Actions 自动构建发布。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.5.3)
 
 </div>
 
@@ -79,6 +79,17 @@ MobileTV 在电脑上接收手机视频 App 的投屏请求，也能导入自己
 下载同一 Release 中的 `MobileTV-<版本>-win-x64-<构建时间>.zip`，**完整解压**，双击 `MobileTV.exe`。
 
 请完整解压 ZIP 后运行 MobileTV.exe。Electron 资源、接收服务与媒体工具随包分发，用户数据保存在用户目录，升级时沿用。
+
+### 使用国内 npm 镜像下载
+
+在已安装 Node.js 24 的 Windows x64 电脑上运行下列命令。默认将离线安装包下载到当前目录。加上 `--portable` 可下载便携 ZIP。
+
+```powershell
+npm exec --yes --registry=https://registry.npmmirror.com --package=mobile-tv-screen@latest -- mobiletv
+npm exec --yes --registry=https://registry.npmmirror.com --package=mobile-tv-screen@latest -- mobiletv --portable
+```
+
+下载器会校验完整文件的 SHA‑256。镜像刚发布尚未同步时，可以将命令的 registry 改为 `https://registry.npmjs.org`，或直接从 GitHub Releases 下载。
 
 ### 手机网页投屏
 
@@ -274,7 +285,11 @@ npm run start:server
 
 ### GitHub Actions 自动发布
 
-提交一致的 `package.json` 和 `package-lock.json` 版本号，再推送对应的 `vX.Y.Z` 标签。Windows 任务会编译并测试便携包和两种安装器，随后发布带 SHA-256 校验清单的 GitHub Release。可在 `docs/releases/vX.Y.Z.md` 编写发布说明，工作流也支持手动运行以生成测试附件。
+提交一致的 `package.json` 和 `package-lock.json` 版本号，再推送对应的 `vX.Y.Z` 标签。Windows 任务会构建并测试便携包和两种安装器。GitHub Release 和 npm 使用同一份构建产物。npm 先发布安装包与便携包分片，最后发布 `latest` 下载入口。可在 `docs/releases/vX.Y.Z.md` 编写发布说明。手动运行工作流会生成并检查两种渠道的测试产物。
+
+首次启用 npm 自动发布时，在 `mobile-tv-screen` 的 Trusted Publisher 设置中选择 GitHub Actions。所有者填 `gemron`，仓库填 `mobile-tv-screen`，工作流文件填 `build-release.yml`，勾选允许 `npm publish`。GitHub Actions 使用 OIDC 凭证。首次发布应在授权后的两天内完成。[npm Trusted Publishing 文档](https://docs.npmjs.com/trusted-publishers/)
+
+npm 已发布的版本号不可复用。部分分片已发布时，在同一次 Actions 运行中选择 **Re-run failed jobs**，流程会校验已发布分片并继续使用原构建产物。
 
 ### Windows 发行构建
 
@@ -386,7 +401,9 @@ docs/images/            README 演示截图
 <details>
 <summary><strong>怎么升级、校验或卸载？</strong></summary>
 
-先从托盘完全退出旧版。安装版运行新的 Setup EXE；便携版解压到新目录。用户配置与上传目录独立保存，卸载后如需清除，可在确认不再需要文件后自行删除数据目录。
+在 Windows 桌面版打开「设备设置 → 软件更新」，点击「检查更新」。发现 GitHub 正式新版后，优先从国内 npm 镜像下载，校验 GitHub 发布的 SHA‑256。镜像文件缺失或校验失败会回退到 GitHub。确认后，安装版打开升级向导，便携版解压到用户数据目录的 `updates` 文件夹并启动新版。确认窗口会显示新版便携文件夹的位置。
+
+也可以从托盘完全退出旧版，手动运行新的安装包或将便携版解压到新目录。用户配置与上传目录独立保存，卸载后如需清除，可在确认不再需要文件后自行删除数据目录。
 
 Release 中提供 `SHA256SUMS.txt`，可核对下载附件：
 
