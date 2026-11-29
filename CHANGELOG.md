@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.5.4（2026-11-29）
+
+- 新增 macOS Intel、Apple Silicon，以及 Linux x64、ARM64 桌面发行包。
+- npm 下载器和桌面更新按系统与 CPU 架构选择发行包，继续校验 GitHub 发布的 SHA-256。
+- GitHub Actions 在各平台的原生运行器上构建并验证成品。
+
 ## 1.5.3（2026-11-29）
 
 - GitHub Actions 在推送版本标签后构建并验证 Windows 发行包，将同一份产物发布到 GitHub Releases 和 npm。

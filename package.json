@@ -1,6 +1,6 @@
 {
   "name": "mobile-tv-screen",
-  "version": "1.5.3",
+  "version": "1.5.4",
   "description": "LAN media casting receiver for Windows, macOS and Linux with DLNA, AirPlay, TVBox compatibility and a browser remote",
   "author": "gemron",
   "repository": {
