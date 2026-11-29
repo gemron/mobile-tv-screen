@@ -36,7 +36,9 @@ async function main() {
   const archive = path.resolve(__dirname, '../dist', name + '.tar.gz');
   const checksum = fs.readFileSync(archive + '.sha256', 'utf8').split('  ')[0];
   assert.equal(await hashFile(archive), checksum, 'Archive SHA-256');
-  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'MobileTV posix check '));
+  // Chromium's Linux SUID helper launches the zygote through a wrapper path without spaces.
+  const prefix = process.platform === 'linux' ? 'mobiletv-posix-check-' : 'MobileTV posix check ';
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   const release = path.join(scratch, name);
   let child;
   try {
@@ -77,7 +79,7 @@ async function main() {
     const local = 'http://127.0.0.1:' + port;
     const status = await until(async () => {
       if (spawnError) throw spawnError;
-      if (child.exitCode !== null) throw new Error('Desktop exited with ' + child.exitCode);
+      if (child.exitCode !== null || child.signalCode !== null) throw new Error('Desktop exited with ' + (child.exitCode ?? child.signalCode));
       const response = await fetch(local + '/api/status').catch(() => null);
       return response?.ok && await response.json();
     });

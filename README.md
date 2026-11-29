@@ -92,7 +92,7 @@ MobileTV 在电脑上接收手机视频 App 的投屏请求，也能导入自己
 | Linux | ARM64 | `linux-arm64.tar.gz` |
 
 - macOS 解压后打开 `MobileTV.app`。发行包采用临时签名，首次运行可能需要在「系统设置 → 隐私与安全性」批准。若系统询问局域网访问，请允许 MobileTV 接收投屏。[Apple 的应用打开说明](https://support.apple.com/guide/mac-help/open-a-mac-app-from-an-unidentified-developer-mh40616/mac)
-- Linux 解压后运行 `./MobileTV`。使用支持 Electron 沙盒的桌面环境，并安装 GTK、NSS、ALSA 等 Chromium 运行库。
+- Linux 解压后运行 `./MobileTV`。使用支持 Electron 沙盒的桌面环境，并安装 GTK、NSS、ALSA 等 Chromium 运行库。使用 Chromium SUID 沙盒时，请将解压目录放在路径不含空格的位置。
 - 两个平台均随包提供 Node.js。音轨转换、内置字幕和测试视频使用系统的 `ffmpeg` 与 `ffprobe`。macOS 可用 `brew install ffmpeg`，Ubuntu 或 Debian 可用 `sudo apt install ffmpeg`。
 
 ### 使用国内 npm 镜像下载
