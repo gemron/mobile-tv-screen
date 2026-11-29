@@ -1,5 +1,10 @@
 # 更新日志
 
+## 1.5.5（2026-11-29）
+
+- 正式发布 macOS Intel、Apple Silicon，以及 Linux x64、ARM64 桌面包。
+- 修复 Windows 设置页的加载时序，确保较早打开设置时也能加载更新状态。
+
 ## 1.5.4（2026-11-29）
 
 - 新增 macOS Intel、Apple Silicon，以及 Linux x64、ARM64 桌面发行包。

@@ -205,6 +205,7 @@ async function main() {
         inspect.send(JSON.stringify({ id, method: 'Runtime.evaluate', params: { expression, returnByValue: true, awaitPromise: true } }));
       });
     }
+    await until(() => evaluate('document.readyState === "complete"'));
     const update = await evaluate('window.mobileTVUpdates.request("status")');
     assert.equal(update.currentVersion, latest.version);
     assert.equal(update.phase, 'idle', 'No release request before checking for updates');

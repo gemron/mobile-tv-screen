@@ -57,6 +57,7 @@
 
   bridge.onChange(render);
   $('btnSettings').addEventListener('click', () => request('status'));
+  if ($('settingsDialog')?.open) request('status');
   action.addEventListener('click', () => {
     action.disabled = true;
     request(action.dataset.operation);
