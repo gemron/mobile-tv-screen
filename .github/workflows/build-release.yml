@@ -93,9 +93,26 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install --yes --no-install-recommends ffmpeg xvfb xauth libgtk-3-0t64 libnss3 libasound2t64
-      - name: Prepare macOS media tools
-        if: runner.os == 'macOS'
+      - name: Prepare Apple Silicon media tools
+        if: matrix.target == 'mac-arm64'
         run: brew list --versions ffmpeg || brew install ffmpeg
+      - name: Prepare FFmpeg for the Intel Mac smoke test
+        if: matrix.target == 'mac-x64'
+        shell: bash
+        run: |
+          # Homebrew no longer provides Intel bottles. This tool stays on the runner.
+          set -euo pipefail
+          tools="$RUNNER_TEMP/mobiletv-media"
+          mkdir -p "$tools"
+          cd "$tools"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            --proto '=https' --proto-redir '=https' \
+            https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip -o ffmpeg-9.1.zip
+          echo '9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a  ffmpeg-9.1.zip' | shasum -a 256 -c -
+          unzip -p ffmpeg-9.1.zip ffmpeg > ffmpeg
+          chmod +x ffmpeg
+          ./ffmpeg -version
+          echo "$tools" >> "$GITHUB_PATH"
       - run: npm run build:posix
         env:
           MOBILETV_BUILD_TARGET: ${{ matrix.target }}
