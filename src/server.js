@@ -7,6 +7,7 @@ const cors = require('cors');
 const { WebSocketServer, WebSocket } = require('ws');
 
 const castState = require('./services/castState');
+const { OutputService } = require('./services/output');
 const { createProxyRouter } = require('./services/proxy');
 const DlnaService = require('./protocols/dlna');
 const AirPlayService = require('./protocols/airplay');
@@ -165,6 +166,17 @@ async function createAppServer(options = {}) {
     senderTimeout: options.tvboxSenderTimeout,
   });
 
+  const output = new OutputService({
+    controller: options.outputController,
+    broadcast: broadcastWs,
+    network: () => ({
+      ...(options.outputNetwork ? options.outputNetwork() :
+        getLanInterfaces().find(item => item.address === getPrimaryLanIp(preferredIp))),
+      uuid: identity.uuid, port: actualPort,
+    }),
+  });
+  app.use((req, res, next) => output.media.handle(req, res, next));
+
   // Static UI & Local Vendor Assets (zero external CDN dependency)
   app.use(express.static(PUBLIC_DIR, { maxAge: 0 }));
   app.use('/vendor/hls', express.static(path.join(ROOT_DIR, 'node_modules/hls.js/dist'), { maxAge: '7d' }));
@@ -205,7 +217,7 @@ async function createAppServer(options = {}) {
   async function buildStatusPayload() {
     const primaryIp = getPrimaryLanIp(preferredIp);
     const interfaces = getLanInterfaces();
-    const mobileUrl = `http://${primaryIp}:${port}/mobile.html`;
+    const mobileUrl = `http://${primaryIp}:${actualPort}/mobile.html`;
     let qrDataUrl = '';
     try {
       qrDataUrl = await require('qrcode').toDataURL(mobileUrl, {
@@ -222,8 +234,8 @@ async function createAppServer(options = {}) {
       identity,
       primaryIp,
       interfaces,
-      port,
-      tvUrl: `http://${primaryIp}:${port}/`,
+      port: actualPort,
+      tvUrl: `http://${primaryIp}:${actualPort}/`,
       mobileUrl,
       qrDataUrl,
       state: castState.getSnapshot(),
@@ -267,6 +279,23 @@ async function createAppServer(options = {}) {
     broadcastWs({ type: 'deviceInfo', data: payload });
     res.json(payload);
   });
+
+  function outputRoute(handler) {
+    return async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (req.headers.origin && URL.parse(req.headers.origin)?.host !== req.headers.host) {
+        return res.status(403).json({ error: '请从 MobileTV 页面选择投屏设备' });
+      }
+      try {
+        res.json(await handler(req.body || {}));
+      } catch (error) {
+        res.status(error.status || 502).json({ error: error.message || '投屏失败，请重新搜索' });
+      }
+    };
+  }
+  app.get('/api/output/devices', outputRoute(async () => ({ devices: await output.discover() })));
+  app.post('/api/output/connect', outputRoute(async data => ({ state: await output.connect(data) })));
+  app.post('/api/output/disconnect', outputRoute(async data => ({ state: await output.disconnect(data) })));
 
   app.post('/api/control', (req, res) => {
     const { action, url, title, mediaType, position, volume, muted, rotation, fitMode, streamMode, playbackRate, audioTrack, burnSubtitle } =
@@ -337,10 +366,10 @@ async function createAppServer(options = {}) {
   app.post('/api/cast/test', async (req, res) => {
     const mode = req.body?.mode || 'dlna-sim';
     const primaryIp = getPrimaryLanIp(preferredIp);
-    const sampleUrl = `http://${primaryIp}:${port}/api/sample-video.mp4`;
+    const sampleUrl = `http://${primaryIp}:${actualPort}/api/sample-video.mp4`;
     const protocol = mode === 'airplay-sim' ? 'AirPlay' : 'DLNA';
 
-    await ensureSampleVideo();
+    if (!await ensureSampleVideo()) return res.status(503).json({ error: '无法生成示例视频，请检查本机 FFmpeg。' });
     const snap = castState.setMedia({
       url: sampleUrl,
       protocol,
@@ -367,7 +396,7 @@ async function createAppServer(options = {}) {
 
     cleanupOldUploads();
     const primaryIp = getPrimaryLanIp(preferredIp);
-    const mediaUrl = `http://${primaryIp}:${port}/uploads/${encodeURIComponent(req.file.filename)}`;
+    const mediaUrl = `http://${primaryIp}:${actualPort}/uploads/${encodeURIComponent(req.file.filename)}`;
     const originalName = req.file.originalname || req.file.filename;
     const clientIp = (req.ip || '').replace('::ffff:', '');
 
@@ -499,6 +528,7 @@ async function createAppServer(options = {}) {
 
       if (msg.type === 'player-telemetry') {
         const data = msg.data || {}, snapshot = castState.getSnapshot();
+        if (snapshot.output) return;
         if (clients.get(ws)?.role === 'tv' && data.sessionId === snapshot.sessionId && snapshot.url && snapshot.mediaType === 'video') {
           proxyRouter.originalCache.setPlaybackInfo({ width: data.videoWidth, height: data.videoHeight, duration: Number.isFinite(data.duration) && data.duration > 0 ? data.duration : snapshot.duration }, snapshot.url);
         }
@@ -578,6 +608,7 @@ async function createAppServer(options = {}) {
     tvboxService,
     bilibiliService,
     async close() {
+      await output.close();
       proxyRouter.closeRemuxBuffers();
       await libraryRouter.library.close();
       await proxyRouter.adFilter.close();

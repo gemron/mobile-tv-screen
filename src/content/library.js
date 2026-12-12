@@ -18,10 +18,11 @@ const { Collection } = require('./collection');
 
 const idFor = value => createHash('sha256').update(String(value)).digest('hex').slice(0, 16);
 const failure = (message, status = 400) => Object.assign(new Error(message), { status });
-function waitForPlayback(promise, signal) {
+const CHANNEL_TTL = 5 * 60 * 1000;
+function waitForRequest(promise, signal) {
   return new Promise((resolve, reject) => {
     const cleanup = () => signal.removeEventListener('abort', cancel);
-    const cancel = () => { cleanup(); reject(signal.reason || new DOMException('播放已取消', 'AbortError')); };
+    const cancel = () => { cleanup(); reject(signal.reason || new DOMException('请求已取消', 'AbortError')); };
     Promise.resolve(promise).then(value => { cleanup(); resolve(value); }, error => { cleanup(); reject(error); });
     if (signal.aborted) cancel(); else signal.addEventListener('abort', cancel, { once: true });
   });
@@ -55,7 +56,7 @@ class Library {
     castState.on('mediaEnded', this.onEnded);
     this.fetchResource = fetchResource;
     this.config = null; this.sites = []; this.liveSources = []; this.parsers = []; this.repositories = [];
-    this.cache = new Map(); this.cacheBytes = 0; this.generation = 0; this.cloudGeneration = 0; this.playback = null; this.importController = null; this.playController = null;
+    this.cache = new Map(); this.pending = new Map(); this.cacheBytes = 0; this.generation = 0; this.cloudGeneration = 0; this.playback = null; this.importController = null; this.playController = null;
     try {
       const stored = JSON.parse(fs.readFileSync(this.file, 'utf8'));
       if (stored.version === 2 && Array.isArray(stored.sources)) {
@@ -109,7 +110,8 @@ class Library {
       } catch { return []; }
     });
     this.repositories = (document.urls || []).slice(0, 100).flatMap(item => { try { return [{ name: String(item.name || item.url), url: webUrl(item.url, url) }]; } catch { return []; } });
-    this.cache.clear(); this.cacheBytes = 0; this.generation++;
+    this.invalidateCache(() => true, '配置已切换，请重新选择');
+    this.generation++;
     this.playController?.abort();
   }
 
@@ -177,7 +179,8 @@ class Library {
     const controller = this.importController = new AbortController();
     const response = await this.fetchResource(url, { signal: controller.signal });
     let document;
-    if (/^\s*#EXTM3U|#genre#/i.test(response.text)) document = { lives: [{ name: '直播列表', url: response.url || url }] };
+    const directLive = /^\s*#EXTM3U|#genre#/i.test(response.text);
+    if (directLive) document = { lives: [{ name: '直播列表', url: response.url || url }] };
     else {
       document = decodeDocument(response.body);
       if (Array.isArray(document)) document = { lives: [{ name: '直播列表', channels: document }] };
@@ -185,8 +188,10 @@ class Library {
     if (controller !== this.importController || controller.signal.aborted) throw failure('已被新的配置导入替代', 409);
     // Validate using an independent instance before replacing a working source.
     const staging = Object.create(Library.prototype);
-    staging.cache = new Map(); staging.cacheBytes = 0; staging.generation = 0;
+    staging.cache = new Map(); staging.pending = new Map(); staging.cacheBytes = 0; staging.generation = 0;
     staging.apply(document, response.url || url);
+    // Reuse a standalone playlist once imported, keeping just its URL in the saved configuration.
+    const channels = directLive && staging.liveSources[0]?.supported ? parseLive(response.text, response.url || url) : null;
     const existing = this.sources.find(item => item.url === url || item.baseUrl === url), id = existing?.id || idFor(url), importedAt = Date.now();
     if (!existing && this.sources.length >= 30) throw failure('最多保存 30 个地址，请先移除不用的地址');
     this.trackProgress(castState.getSnapshot()); this.collection.flush();
@@ -195,6 +200,7 @@ class Library {
     this.sources = [...this.sources.filter(item => item.id !== id), source]; this.sourceId = id;
     this.persistSources();
     this.apply(document, response.url || url, importedAt);
+    if (channels?.length) this.storeCache('live:' + this.liveSources[0].key, CHANNEL_TTL, channels);
     this.playback = null;
     return this.summary();
   }
@@ -209,16 +215,60 @@ class Library {
   invalidateCloudCache() {
     this.cloudGeneration++;
     this.cloudPlayController?.abort();
-    for(const [key,value] of this.cache)if(value.cloud){this.cache.delete(key);this.cacheBytes-=value.bytes;}
+    this.invalidateCache((key, entry) => entry.cloud, '网盘账号状态已变化，请重新读取');
   }
 
-  async cached(key, ttl, load, cloud = false) {
+  invalidateCache(matches, message = '片源已刷新，请重新读取') {
+    for (const [key, entry] of this.cache) {
+      if (!matches(key, entry)) continue;
+      this.cache.delete(key);
+      this.cacheBytes -= entry.bytes;
+    }
+    for (const [key, job] of this.pending) {
+      if (!matches(key, job)) continue;
+      this.pending.delete(key);
+      job.controller.abort(failure(message, 409));
+    }
+  }
+
+  async cached(key, ttl, load, cloud = false, signal) {
+    signal?.throwIfAborted();
     const existing = this.cache.get(key);
     if (existing && existing.expires > Date.now()) { this.cache.delete(key); this.cache.set(key, existing); return existing.data; }
     if (existing) { this.cacheBytes -= existing.bytes; this.cache.delete(key); }
-    const generation = this.generation, cloudGeneration = this.cloudGeneration, data = await load();
-    if (generation !== this.generation) throw failure('配置已切换，请重新选择', 409);
-    if (cloud && cloudGeneration !== this.cloudGeneration) throw failure('网盘账号状态已变化，请重新读取', 409);
+    let job = this.pending.get(key);
+    if (!job) {
+      job = { controller: new AbortController(), users: 0, cloud };
+      this.pending.set(key, job);
+      job.promise = this.loadCache(key, ttl, load, job);
+    }
+    // Closing one view must not cancel a second view or a player waiting for the same metadata.
+    job.users++;
+    try { return await (signal ? waitForRequest(job.promise, signal) : job.promise); }
+    finally {
+      if (--job.users === 0 && this.pending.get(key) === job) {
+        this.pending.delete(key);
+        job.controller.abort();
+      }
+    }
+  }
+
+  async loadCache(key, ttl, load, job) {
+    const { signal } = job.controller;
+    try {
+      const data = await load(signal);
+      signal.throwIfAborted(); // Some adapters cannot stop an already-started read.
+      this.storeCache(key, ttl, data, job.cloud);
+      return data;
+    } catch (error) {
+      signal.throwIfAborted();
+      throw error;
+    } finally {
+      if (this.pending.get(key) === job) this.pending.delete(key);
+    }
+  }
+
+  storeCache(key, ttl, data, cloud = false) {
     const bytes = Buffer.byteLength(JSON.stringify(data));
     if (bytes <= 4 * 1024 * 1024) {
       const replaced = this.cache.get(key);
@@ -228,39 +278,51 @@ class Library {
       }
       this.cache.set(key, { data, bytes, expires: Date.now() + ttl, cloud }); this.cacheBytes += bytes;
     }
-    return data;
   }
 
   invalidateSiteCache(key) {
-    const prefixes = ['home:' + key, 'list:' + key, 'detail:' + key + ':'];
-    for (const [cacheKey, value] of this.cache) {
-      if (prefixes.some(prefix => cacheKey === prefix || cacheKey.startsWith(prefix))) {
-        this.cache.delete(cacheKey);
-        this.cacheBytes -= value.bytes;
-      }
-    }
+    const site = JSON.stringify(key) + ':';
+    this.invalidateCache(name => name === 'home:' + key || name.startsWith('list:' + site) || name.startsWith('detail:' + site));
   }
-  home(key, refresh = false) { const site = this.site(key); if (refresh) this.invalidateSiteCache(key); return this.cached('home:' + key, 120000, () => catalog.home(site), /^cloud-/.test(site.adapter || '')); }
-  list(key, options = {}, refresh = false) { const site = this.site(key), cacheKey = 'list:' + key + JSON.stringify(options); if (refresh) { const old = this.cache.get(cacheKey); if (old) { this.cacheBytes -= old.bytes; this.cache.delete(cacheKey); } } return this.cached(cacheKey, 60000, async () => {const data=await catalog.category(site, options);return options.keyword?{...data,list:require('./search-match').rankResults(data.list,options.keyword)}:data;}, /^cloud-/.test(site.adapter || '')); }
-  detail(key, id, refresh = false, signal) { const site = this.site(key), cacheKey='detail:' + key + ':' + id,cloud=/^cloud-/.test(site.adapter || '');if(refresh){if(cloud)this.invalidateCloudCache();const entry=this.cache.get(cacheKey);if(entry){this.cacheBytes-=entry.bytes;this.cache.delete(cacheKey);}}return this.cached(cacheKey, 300000, () => catalog.detail(site, id, signal), cloud); }
+  home(key, refresh = false, signal) {
+    const site = this.site(key);
+    if (refresh) this.invalidateSiteCache(key);
+    return this.cached('home:' + key, 120000, upstream => catalog.home(site, upstream), /^cloud-/.test(site.adapter || ''), signal);
+  }
+  list(key, options = {}, refresh = false, signal) {
+    const site = this.site(key), cacheKey = 'list:' + JSON.stringify(key) + ':' + JSON.stringify(options);
+    if (refresh) this.invalidateCache(name => name === cacheKey);
+    return this.cached(cacheKey, 60000, async upstream => {
+      const data = await catalog.category(site, options, upstream);
+      return options.keyword ? { ...data, list: require('./search-match').rankResults(data.list, options.keyword) } : data;
+    }, /^cloud-/.test(site.adapter || ''), signal);
+  }
+  detail(key, id, refresh = false, signal) {
+    const site = this.site(key), cacheKey = 'detail:' + JSON.stringify(key) + ':' + id, cloud = /^cloud-/.test(site.adapter || '');
+    if (refresh) {
+      if (cloud) this.invalidateCloudCache();
+      else this.invalidateCache(name => name === cacheKey);
+    }
+    return this.cached(cacheKey, 300000, upstream => catalog.detail(site, id, upstream), cloud, signal);
+  }
 
   searchAll(keyword, options = {}) {
     const generation = this.generation;
     return require('./search').searchSources(this.sites, keyword, { ...options, isCurrent: () => generation === this.generation });
   }
 
-  async channels(key, refresh = false) {
+  async channels(key, refresh = false, signal) {
     const source = this.liveSources.find(item => item.key === String(key));
     if (!source) throw failure('直播源不存在', 404);
     if (!source.supported) throw failure(source.reason, 422);
     const cacheKey = 'live:' + key;
-    if (refresh) { const old = this.cache.get(cacheKey); if (old) this.cacheBytes -= old.bytes; this.cache.delete(cacheKey); }
-    return this.cached(cacheKey, 5 * 60 * 1000, async () => {
-      const response = source.channels ? { text: JSON.stringify(source.channels), url: this.config.url } : await this.fetchResource(source.url, { headers: source.headers });
+    if (refresh) this.invalidateCache(name => name === cacheKey);
+    return this.cached(cacheKey, CHANNEL_TTL, async upstream => {
+      const response = source.channels ? { text: JSON.stringify(source.channels), url: this.config.url } : await this.fetchResource(source.url, { headers: source.headers, signal: upstream });
       const channels = parseLive(response.text, response.url, source.headers);
       if (!channels.length) throw new Error('直播源未返回可识别频道，支持 M3U、TXT 和 JSON 分组列表');
       return channels;
-    });
+    }, false, signal);
   }
 
   playbackSummary() {
@@ -312,7 +374,7 @@ class Library {
     const abort = () => controller.abort(signal.reason);
     signal?.addEventListener('abort', abort, { once: true });
     let timeout = setTimeout(() => controller.abort(new DOMException('片源解析超时', 'TimeoutError')), this.playTimeoutMs).unref();
-    const wait = promise => waitForPlayback(promise, controller.signal);
+    const wait = promise => waitForRequest(promise, controller.signal);
     let cloudLease;
     try {
     const site = this.site(siteKey);
@@ -363,7 +425,7 @@ class Library {
   async playLive({ sourceKey, channelId, line = 0 }) {
     this.playController?.abort();
     const controller = this.playController = new AbortController(), generation = this.generation, previousSession = castState.getSnapshot().sessionId;
-    const channels = await this.channels(sourceKey), channel = channels.find(item => item.id === channelId), selected = channel?.urls[Number(line)];
+    const channels = await this.channels(sourceKey, false, controller.signal), channel = channels.find(item => item.id === channelId), selected = channel?.urls[Number(line)];
     if (!selected) throw failure('频道或播放线路不存在');
     if (generation !== this.generation || controller !== this.playController || previousSession !== castState.getSnapshot().sessionId) throw failure('已被新的播放操作替代', 409);
     this.trackProgress(castState.getSnapshot());
@@ -387,7 +449,7 @@ class Library {
     return this.playLive({ sourceKey: current.sourceKey, channelId: next.id });
   }
 
-  close() { this.trackProgress(castState.getSnapshot()); this.collection.flush(); castState.off('stateChange',this.onCastChange); castState.off('progress',this.onProgress); castState.off('mediaEnded',this.onEnded); this.importController?.abort(); this.playController?.abort(); this.cache.clear(); this.cacheBytes = 0; return Promise.allSettled([this.browser.close(),this.torrents.close(),this.cloud.cleanup.close()]); }
+  close() { this.trackProgress(castState.getSnapshot()); this.collection.flush(); castState.off('stateChange',this.onCastChange); castState.off('progress',this.onProgress); castState.off('mediaEnded',this.onEnded); this.importController?.abort(); this.playController?.abort(); this.invalidateCache(() => true, '片库已关闭'); return Promise.allSettled([this.browser.close(),this.torrents.close(),this.cloud.cleanup.close()]); }
 }
 
 module.exports = { Library };

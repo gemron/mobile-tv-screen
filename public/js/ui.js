@@ -49,7 +49,7 @@
     const dark = document.documentElement.dataset.theme === 'dark' || document.body.classList.contains('casting-active');
     if (dark === darkFrame) return;
     darkFrame = dark;
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#080f20' : '#edf5ff');
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0b1120' : '#ffffff');
     window.mobileTVSetWindowControlsDark?.(dark);
   }
   window.MobileTVUI = { toast, updateTitle };
@@ -79,6 +79,20 @@
   }
   bind('btnSettings', async() => {openDialog('settingsDialog');if(biliToggle)try{const response=await fetch('/api/bilibili-cast');if(!response.ok)throw new Error('重启 MobileTV 后可使用该功能');const value=await response.json();biliEnabled=value.enabled;biliToggle.checked=biliEnabled;biliToggle.disabled=false;biliHint.textContent=value.lastError?'实验接收未就绪：'+value.lastError:value.active?'接收已开启，在B站查找“我的小电视”。画质取决于视频和账号权限。':'支持画质切换、弹幕和分集连播；按需开启。';}catch(error){biliHint.textContent=error.message;}});
   bind('btnCloseSettings', () => $('settingsDialog').close());
+  bind('changeNetwork', () => {
+    $('btnSettings').click();
+    $('ipSelect').focus();
+  });
+  bind('openCastGuide', () => openDialog('castGuide'));
+  bind('closeCastGuide', () => $('castGuide').close());
+  bind('expandQr', () => openDialog('qrDialog'));
+  bind('closeQr', () => $('qrDialog').close());
+  bind('clearQuickUrl', () => {
+    const input = $('quickUrlInput');
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+    input.focus();
+  });
   bind('btnKeyboardHelp', () => openDialog('keyboardDialog'));
   bind('btnCloseKeyboard', () => $('keyboardDialog').close());
   for (const id of ['btnTestDlna', 'btnTestAirplay']) bind(id, () => $('settingsDialog')?.close());
@@ -157,6 +171,11 @@
       if ($('settingsDialog')?.open || $('logDrawer')?.classList.contains('open')) return;
       openDialog('keyboardDialog');
       event.preventDefault();
+    }
+    if (!editable && event.key === '/' && !$('standbyView')?.hidden && !document.body.classList.contains('casting-active') &&
+        !document.querySelector('dialog[open], #logDrawer.open') && $('quickUrlInput')) {
+      event.preventDefault();
+      $('quickUrlInput').focus();
     }
     if (event.key === 'Enter' && event.target === $('quickUrlInput')) { event.preventDefault(); $('btnQuickCast').click(); }
     if (event.key === 'Enter' && event.target === $('deviceNameInput')) { event.preventDefault(); $('btnSaveName').click(); }

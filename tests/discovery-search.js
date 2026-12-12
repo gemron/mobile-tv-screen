@@ -95,6 +95,19 @@ async function run() {
     for (let attempt = 0; attempt < 50 && !slowClosed; attempt++) await new Promise(resolve => setTimeout(resolve, 10));
     assert.equal(slowClosed, true, 'Disconnecting the search stream cancels its upstream request');
     releaseSlow();
+    const searchAll = router.library.searchAll;
+    router.library.searchAll = async (_, { onProgress }) => {
+      const list = [];
+      for (let i = 1; i <= 80; i++) {
+        list.push({ id: i, title: '影片' + i });
+        onProgress({ list: list.slice(), completed: i, done: false });
+      }
+      onProgress({ list, completed: list.length, done: true });
+    };
+    const burst = await fetch('http://127.0.0.1:' + appServer.address().port + '/api/library/search/stream?keyword=burst').then(r => r.text());
+    router.library.searchAll = searchAll;
+    const events = burst.trim().split('\n\n').map(line => JSON.parse(line.slice(6)));
+    assert.deepEqual(events.map(item => [item.list.length, item.done]), [[1, false], [80, true]], 'Bursts preserve first and final results with no redundant snapshots');
     const previousRequests = seen.length;
     const scoped = await fetch('http://127.0.0.1:' + appServer.address().port + '/api/library/search/all?scope=api&keyword=fixture').then(r => r.json());
     assert.deepEqual(scoped.list.map(item => item.siteKey), ['slow']);

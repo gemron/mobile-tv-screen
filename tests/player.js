@@ -396,6 +396,56 @@ keyboardVideo.listeners.resize();
 assert.strictEqual(keyboard.elements.get('videoResolution').textContent, '1920 × 1080');
 console.log('PASS: keyboard playback, seek/volume limits, input isolation and actual video resolution');
 
+const resumeHls = createPlayer({ hls: true });
+resumeHls.cast(phonePlaylist, 'auto', 'video', { startPosition: 43, startPositionUnit: 'seconds' });
+const resumed = resumeHls.hlsInstances[0];
+assert.equal(resumed.config.startPosition, 43);
+resumed.emit('error', { fatal: true, type: 'network', details: 'manifestLoadTimeOut' });
+resumeHls.runTimers(1500);
+assert.deepEqual(resumeHls.hlsSources, [resumeHls.hlsSources[0], resumeHls.hlsSources[0]], 'A manifest timeout must reload the source');
+assert.deepEqual(resumed.restarts, [], 'startLoad cannot retry an unparsed manifest');
+resumed.emit('error', { fatal: true, type: 'network', details: 'manifestLoadError', response: { code: 503 } });
+resumeHls.runTimers(1500);
+assert.equal(resumeHls.hlsSources.length, 2, 'A broken manifest must not loop forever');
+assert.match(resumeHls.elements.get('bufferingPill').textContent, /播放列表加载失败/);
+const retryButton = resumeHls.elements.get('btnRetryStream');
+assert.equal(retryButton.hidden, false);
+retryButton.listeners.click();
+assert.equal(resumeHls.hlsInstances[1].config.startPosition, 43, 'Manual retry keeps a pending resume position');
+assert.equal(retryButton.hidden, true);
+const invalidHls = createPlayer({ hls: true });
+invalidHls.cast(phonePlaylist);
+invalidHls.hlsInstances[0].emit('error', {
+  fatal: true, type: 'network', details: 'manifestLoadError', response: { code: 502 },
+  networkDetails: { getResponseHeader: name => name === 'X-Media-Segment-Error' ? 'invalid-playlist' : null },
+});
+invalidHls.runTimers(1500);
+assert.equal(invalidHls.hlsSources.length, 1);
+assert.match(invalidHls.elements.get('bufferingPill').textContent, /播放列表已失效/);
+const changedHls = createPlayer({ hls: true });
+const ratioVideo = changedHls.cast(phonePlaylist, 'auto', 'video', { startPosition: 0.5 });
+assert.equal(changedHls.hlsInstances[0].config.startPosition, -1, 'AirPlay fraction is not an absolute position');
+ratioVideo.duration = 140;
+ratioVideo.listeners.loadedmetadata();
+assert.equal(ratioVideo.currentTime, 70);
+changedHls.hlsInstances[0].emit('error', { fatal: true, type: 'network', details: 'manifestLoadError', response: { code: 502 } });
+const liveVideo = changedHls.cast(phonePlaylist + '&live=1', 'auto', 'video', { sessionId: 2, metadata: { isLive: true }, startPosition: 100, startPositionUnit: 'seconds' });
+assert.equal(changedHls.hlsInstances[1].config.startPosition, -1, 'Live keeps its default edge');
+liveVideo.duration = 120;
+liveVideo.listeners.loadedmetadata();
+assert.equal(liveVideo.currentTime, 0, 'A finite live window must not seek to the old timestamp');
+changedHls.runTimers(1500);
+assert.equal(changedHls.hlsSources.length, 2, 'Switching streams cancels a scheduled manifest retry');
+const earlyFailure = createPlayer({ hls: true });
+const failedVideo = earlyFailure.cast(phonePlaylist, 'auto', 'video', { startPosition: 21 });
+const failedEngine = earlyFailure.hlsInstances[0];
+failedEngine.emit('error', { fatal: true, type: 'network' });
+earlyFailure.runTimers(1500);
+assert.deepEqual(failedEngine.restarts, [21], 'A segment retry before metadata retains the requested position');
+failedEngine.emit('error', { fatal: true, type: 'network' });
+assert.match(failedVideo.src, /&start=21$/, 'Remux fallback before metadata also preserves the resume point');
+console.log('PASS: HLS resumes at the requested segment, retries transient manifests once and respects stream changes');
+
 const recovery = createPlayer({ hls: true });
 const recoveryVideo = recovery.cast(phonePlaylist);
 const engine = recovery.hlsInstances[0];

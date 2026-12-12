@@ -76,7 +76,51 @@
     if (!response.ok) { if(result.code==='SOURCE_REGION_BLOCKED') state.verifyUrl='';else if(result.verifyUrl&&!route.startsWith('/accounts')) state.verifyUrl=result.verifyUrl; throw Object.assign(new Error(result.error || '操作失败，请重试'),{code:result.code,verifyUrl:result.verifyUrl,requiresSave:result.requiresSave,saveFile:result.saveFile,capacityLimited:result.capacityLimited}); }
     return result;
   }
-  function begin() { cancelEpisodeRequest(); state.fetching?.abort(); $('libraryCancelSearch').hidden = true; state.fetching = new AbortController(); return { id: ++state.request, signal: state.fetching.signal }; }
+  function begin() {
+    cancelEpisodeRequest();
+    state.fetching?.abort();
+    $('libraryCancelSearch').hidden = true;
+    state.fetching = new AbortController();
+    return { id: ++state.request, signal: state.fetching.signal };
+  }
+
+  // Keep the space reserved for results, and skip the loading animation on cache hits.
+  function startBrowse(message, live = false) {
+    const request = begin();
+    const grid = $(live ? 'libraryChannelList' : 'libraryResults');
+    if (live) {
+      state.channels = [];
+      state.drawerSource = '';
+      $('libraryMoreChannels').hidden = true;
+      $('libraryLiveGroup').disabled = true;
+      $('libraryLiveGroup').replaceChildren(option('', '全部分组'));
+    } else {
+      grid.classList.remove('is-schedule');
+      $('libraryScheduleFilters').hidden = true;
+      $('libraryPager').hidden = true;
+    }
+    grid.setAttribute('aria-busy', 'true');
+    grid.replaceChildren();
+    grid.parentElement.scrollTop = 0;
+    status(message);
+    const timer = setTimeout(() => {
+      const skeletons = Array.from({ length: live ? 12 : 8 }, () => {
+        const item = node('div', 'source-skeleton');
+        item.setAttribute('aria-hidden', 'true');
+        return item;
+      });
+      grid.replaceChildren(...skeletons);
+    }, 140);
+    request.finish = () => {
+      clearTimeout(timer);
+      grid.removeAttribute('aria-busy');
+      if (live) $('libraryLiveGroup').disabled = false;
+      request.signal.removeEventListener('abort', request.finish);
+    };
+    request.signal.addEventListener('abort', request.finish);
+    return request;
+  }
+
   function report(error) {
     if (error.name === 'AbortError') return;
     if (!error.verifyUrl) state.verifyUrl = '';
@@ -91,15 +135,37 @@
     const use = document.createElementNS(icon.namespaceURI, 'use');
     use.setAttribute('href', '/icons.svg#' + (live ? 'screen' : 'play'));
     icon.append(use);
-    const button = node('button', 'btn btn-primary', '添加订阅');
-    button.type = 'button';
-    button.addEventListener('click', () => {
-      $('libraryManageSources').click();
-      $('librarySourceUrl').focus();
-    });
     const content = node('div', 'library-setup-content');
-    content.append(icon, node('h2', '', live ? '还没有直播源' : '还没有影视片源'),
-      node('p', '', live ? '添加 M3U、TXT 或 JSON 直播订阅后即可浏览频道。' : '添加 TVBox 或兼容订阅，开始浏览和搜索影片。'), button);
+    const configured = Boolean(state.config?.url);
+    const other = live ? state.site : state.liveSource;
+    const label = live ? '直播源' : '影视片源';
+    content.append(icon, node('h2', '', configured ? '当前订阅没有可用的' + label : '添加' + label));
+    if (configured) {
+      const manage = node('button', 'btn', '管理订阅');
+      manage.addEventListener('click', () => $('libraryManageSources').click());
+      content.append(manage);
+      if (other) {
+        const switchMode = node('button', 'btn', live ? '浏览影视片库' : '查看直播频道');
+        switchMode.addEventListener('click', () => navigateTo(live ? 'vod' : 'live'));
+        content.append(switchMode);
+      }
+    } else {
+      content.append(node('p', '', live ? '支持 M3U、TXT 和 JSON 直播列表。' : '导入 TVBox 或兼容订阅，即可浏览分类、搜索影片和选集。'));
+      const form = node('form', 'subscription-entry');
+      const input = node('input', 'input-box');
+      input.type = 'url';
+      input.required = true;
+      input.autocomplete = 'off';
+      input.placeholder = live ? '粘贴直播列表地址' : '粘贴影视订阅地址';
+      input.setAttribute('aria-label', input.placeholder);
+      const submit = node('button', 'btn btn-primary', '添加订阅');
+      form.append(input, submit);
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        importSource(input.value, '');
+      });
+      content.append(form);
+    }
     panel.append(content);
     container.replaceChildren(panel);
   }
@@ -122,21 +188,16 @@
     for (const button of document.querySelectorAll('[data-library-nav]')) { const active = button.dataset.libraryNav === mode; button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active)); }
     try { localStorage.setItem('mobiletv-section', mode); } catch {}
     state.shelf = 'browse'; renderShelf();
-    if (mode === 'vod') {
-      $('libraryTitle').textContent = '影视片库';
-      if (state.site) loadHome();
-      else if (!state.config?.url) {
-        status('');
-        placeholder('');
-        subscriptionPrompt($('libraryResults'));
-      }
-      else placeholder('此订阅没有可用的点播站点。请在片源管理中切换订阅。');
-    }
-    if (mode === 'live') { $('libraryTitle').textContent = '直播电视'; if (state.liveSource) loadChannels(); else renderChannels(); }
+    if (mode === 'cast') return;
+    $('libraryTitle').textContent = mode === 'live' ? '直播电视' : '影视片库';
+    if (mode === 'live') loadChannels();
+    else loadHome();
   }
 
   function renderConfig(config) {
     state.config = config; $('librarySourceUrl').value = config.url || '';
+    $('librarySavedSource').hidden = !config.sources?.length;
+    $('librarySiteSettings').disabled = $('librarySiteBrowser').disabled = !config.sites.some(site => site.supported);
     $('librarySavedSource').replaceChildren(...(config.sources?.length ? config.sources.map(item => option(item.id, item.name)) : [option('', '添加订阅地址')]));
     $('librarySavedSource').value = config.sourceId || ''; renderSavedSources();
     const supported = config.sites.filter(site => site.supported);
@@ -156,25 +217,69 @@
     for (const item of config.repositories) { const button = node('button', 'btn', item.name); button.type = 'button'; button.addEventListener('click', () => importSource(item.url)); $('libraryRepositories').append(button); }
   }
 
-  async function importSource(url) {
+  function importSource(url, name = $('librarySourceName').value.trim()) {
     if (!url.trim()) { $('librarySourceUrl').focus(); return; }
-    $('libraryImport').disabled = true; status('正在读取配置…');
+    return changeSubscription('/config', { url: url.trim(), name }, '正在读取订阅…');
+  }
+  function switchSource(id) {
+    return changeSubscription('/sources/select', { id }, '正在切换订阅…');
+  }
+  async function changeSubscription(route, body, message) {
+    if (state.changingSubscription) return;
+    state.changingSubscription = true;
+    const dialog = $('librarySourcesDialog');
+    const feedback = $('librarySourceStatus');
+    const controls = [$('librarySavedSource'), $('libraryImport'), ...document.querySelectorAll('.subscription-entry button')];
+    for (const control of controls) control.disabled = true;
+    $('librarySavedSources').inert = $('libraryRepositories').inert = true;
+    const selecting = route === '/sources/select';
+    if (selecting) $('libraryView').inert = true;
+    feedback.classList.remove('error');
+    feedback.textContent = message;
+    if (!dialog.open) status(message);
+    // Only lock the selector while the local configuration changes. A slow
+    // upstream home page must remain interruptible by the next selection.
     try {
-      const config = await api('/config', { url: url.trim(), name: $('librarySourceName').value.trim() }); renderConfig(config); resetSourceView(); $('librarySourcesDialog').close();
-      status('配置已保存到本机。请选择站点或直播源。');
-      if (state.mode === 'live') { if (state.liveSource) await loadChannels(); else renderChannels(); }
-      else if (state.site) await loadHome(); else placeholder('该配置中的点播站点需要专用适配，当前可切换到直播使用已兼容频道组。');
-    } catch (error) { report(error); $('librarySourceStatus').textContent = error.message; }
-    finally { $('libraryImport').disabled = false; }
+      const config = await api(route, body);
+      renderConfig(config);
+      resetSourceView();
+      if (dialog.open) dialog.close();
+      if (state.mode === 'vod') loadHome();
+      if (state.mode === 'live') loadChannels();
+    } catch (error) {
+      $('librarySavedSource').value = state.config?.sourceId || '';
+      feedback.classList.add('error');
+      feedback.textContent = error.message;
+      if (!dialog.open) {
+        status(error.message);
+        $('libraryStatus').classList.add('error');
+        if (state.mode === 'cast') toast(error.message);
+      }
+    } finally {
+      if (selecting) $('libraryView').inert = false;
+      state.changingSubscription = false;
+      for (const control of controls) control.disabled = false;
+      $('librarySavedSources').inert = $('libraryRepositories').inert = false;
+    }
   }
 
-  function resetSourceView() { begin(); state.channels = []; state.category = ''; state.keyword = ''; state.filters = {}; state.verifyUrl = ''; state.drawerSource = ''; state.searchData = null; state.searchSourceTab = 'top1'; $('librarySearchSources').hidden = true; $('librarySearch').value = ''; $('librarySourceName').value = ''; state.shelf = 'browse'; renderShelf(); }
-  async function switchSource(id) {
-    $('librarySavedSource').disabled = true;
-    try { const config = await api('/sources/select', { id }); renderConfig(config); resetSourceView(); if (state.mode === 'live') await loadChannels(); else await loadHome(); }
-    catch (error) { report(error); $('librarySavedSource').value = state.config?.sourceId || ''; }
-    finally { $('librarySavedSource').disabled = false; }
+  function resetSourceView() {
+    begin();
+    state.channels = [];
+    state.category = state.keyword = state.verifyUrl = state.drawerSource = '';
+    state.filters = {};
+    state.searchData = null;
+    state.searchSourceTab = 'top1';
+    $('librarySearchSources').hidden = true;
+    $('librarySearch').value = $('libraryLiveSearch').value = $('librarySourceName').value = '';
+    $('libraryCategories').replaceChildren();
+    $('libraryFilters').hidden = $('libraryScheduleFilters').hidden = $('libraryPager').hidden = true;
+    $('libraryResults').replaceChildren();
+    $('libraryChannelList').replaceChildren();
+    state.shelf = 'browse';
+    renderShelf();
   }
+
   function renderSavedSources() {
     $('librarySavedSources').replaceChildren();
     for (const source of state.config?.sources || []) {
@@ -182,7 +287,7 @@
       name.value = source.name; name.maxLength = 80; name.setAttribute('aria-label', '订阅名称：' + source.name); meta.title = source.url;
       const use = node('button', 'btn', source.id === state.config.sourceId ? '使用中' : '切换'), save = node('button', 'btn', '改名'), remove = node('button', 'text-button', '移除');
       use.type = save.type = remove.type = 'button'; use.disabled = remove.disabled = source.id === state.config.sourceId;
-      use.addEventListener('click', async () => { await switchSource(source.id); $('librarySourcesDialog').close(); });
+      use.addEventListener('click', () => switchSource(source.id));
       save.addEventListener('click', async () => { try { renderConfig(await api('/sources/rename', { id: source.id, name: name.value })); $('librarySourceStatus').textContent = '名称已保存'; } catch (error) { $('librarySourceStatus').textContent = error.message; } });
       remove.addEventListener('click', async () => { try { renderConfig(await api('/sources/remove', { id: source.id })); } catch (error) { $('librarySourceStatus').textContent = error.message; } });
       actions.append(use, save, remove); row.append(name, meta, actions); $('librarySavedSources').append(row);
@@ -198,6 +303,7 @@
     $('libraryVod').hidden = state.mode !== 'vod' || state.shelf !== 'browse'; $('libraryLive').hidden = state.mode !== 'live' || state.shelf !== 'browse'; $('libraryCollection').hidden = state.shelf === 'browse';
     for (const button of document.querySelectorAll('[data-library-shelf]')) { const active = button.dataset.libraryShelf === state.shelf; button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active)); }
     if (state.shelf !== 'browse') {
+      status('');
       if (state.collectionShelf !== state.shelf) { state.collectionShelf = state.shelf; state.collectionQuery = ''; $('libraryCollectionSearch').value = ''; }
       renderCollection();
     }
@@ -356,18 +462,37 @@
 
   async function streamSources(title,signal,current,render,scope) {
     let reader;
+    let complete = false;
     try {
-      const query = new URLSearchParams({keyword:title});
-      if (scope) query.set('scope',scope);
-      const response=await fetch('/api/library/search/stream?'+query,{signal});
-      if(!response.ok||!response.body)throw new Error('搜索服务暂时不可用，请重试');
-      reader=response.body.getReader();const decoder=new TextDecoder();let pending='';
-      while(current()){
-        const chunk=await reader.read();if(chunk.done)break;pending+=decoder.decode(chunk.value,{stream:true});
-        if(pending.length>2*1024*1024)throw new Error('搜索结果过大，请缩小关键词范围');
-        let end;while((end=pending.indexOf('\n\n'))>=0){const event=pending.slice(0,end);pending=pending.slice(end+2);const line=event.split('\n').find(value=>value.startsWith('data: '));if(!line||!current())continue;const data=JSON.parse(line.slice(6));if(data.error)throw new Error(data.error);render(data);}
+      const query = new URLSearchParams({ keyword: title });
+      if (scope) query.set('scope', scope);
+      const response = await fetch('/api/library/search/stream?' + query, { signal });
+      if (!response.ok || !response.body) throw new Error('搜索服务暂时不可用，请重试');
+      reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let pending = '';
+      while (current()) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        pending += decoder.decode(chunk.value, { stream: true });
+        let end;
+        while ((end = pending.indexOf('\n\n')) >= 0) {
+          if (end > 2 * 1024 * 1024) throw new Error('搜索结果过大，请缩小关键词范围');
+          const event = pending.slice(0, end);
+          pending = pending.slice(end + 2);
+          const line = event.split('\n').find(value => value.startsWith('data: '));
+          if (!line || !current()) continue;
+          const data = JSON.parse(line.slice(6));
+          if (data.error) throw new Error(data.error);
+          if (!signal.aborted) render(data);
+          complete = Boolean(data.done);
+        }
+        if (pending.length > 2 * 1024 * 1024) throw new Error('搜索结果过大，请缩小关键词范围');
       }
-    }finally{try{await reader?.cancel();}catch{}}
+      if (!complete && current() && !signal.aborted) throw new Error('搜索连接中断，请重试');
+    } finally {
+      try { await reader?.cancel(); } catch {}
+    }
   }
   function stopMatches() {
     state.matchSearch?.controller.abort();$('libraryMatches').setAttribute('aria-busy','false');$('libraryMatchesCancel').hidden=true;
@@ -390,28 +515,36 @@
     if (tab !== 'top1' && tab !== 'all' && !groupMap.has(tab)) tab = 'top1';
     if (matches) state.matchSourceTab = tab; else state.searchSourceTab = tab;
     const tabsEl = $(matches ? 'libraryMatchesSources' : 'librarySearchSources');
-    if (tabsEl) {
-      tabsEl.replaceChildren();
-      tabsEl.hidden = !groups.length;
-      if (groups.length) {
-        const tabs = [
-          { key: 'top1', label: `聚合 · 每源前1 (${top1.length})` },
-          { key: 'all', label: `全部 (${rawList.length})` },
-          ...groups.map(group => ({ key: group.key, label: `${group.name} (${group.items.length})` })),
-        ];
-        for (const entry of tabs) {
-          const btn = node('button', 'category-pill' + (tab === entry.key ? ' active' : ''), entry.label);
-          btn.type = 'button';
-          btn.dataset.sourceTab = entry.key;
-          btn.setAttribute('aria-pressed', String(tab === entry.key));
-          btn.addEventListener('click', () => {
-            if (matches) state.matchSourceTab = entry.key; else state.searchSourceTab = entry.key;
-            applyMultiSourceView(matches ? state.matchData : state.searchData, matches);
-          });
-          tabsEl.append(btn);
-        }
+    const tabs = [
+      { key: 'top1', label: `每源首条 (${top1.length})` },
+      { key: 'all', label: `全部 (${rawList.length})` },
+      ...groups.map(group => ({ key: group.key, label: `${group.name} (${group.items.length})` })),
+    ];
+    tabsEl.hidden = !groups.length;
+    const buttons = new Map([...tabsEl.children].map(button => [button.dataset.sourceTab, button]));
+    let before = tabsEl.firstElementChild;
+    const focused = document.activeElement;
+    for (const { key, label } of tabs) {
+      let button = buttons.get(key);
+      if (!button) {
+        button = node('button', 'category-pill');
+        button.type = 'button';
+        button.dataset.sourceTab = key;
+        button.addEventListener('click', () => {
+          if (matches) state.matchSourceTab = key; else state.searchSourceTab = key;
+          applyMultiSourceView(matches ? state.matchData : state.searchData, matches);
+          $(matches ? 'libraryMatchesResults' : 'libraryResults').parentElement.scrollTop = 0;
+        });
       }
+      if (button.textContent !== label) button.textContent = label;
+      button.classList.toggle('active', tab === key);
+      button.setAttribute('aria-pressed', String(tab === key));
+      if (button !== before) tabsEl.insertBefore(button, before);
+      before = button.nextElementSibling;
+      buttons.delete(key);
     }
+    for (const button of buttons.values()) button.remove();
+    if (tabsEl.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
     const activeGroup = groupMap.get(tab);
     const list = tab === 'top1' ? top1 : tab === 'all' ? rawList : (activeGroup?.items || top1);
     const progress = data.sources ? ` · ${data.completed}/${data.sources} 源` : '';
@@ -439,30 +572,80 @@
   async function searchSources(title) {
     title = String(title || '').trim(); if (!title) { $('librarySearch').focus(); return; }
     const request = begin(); state.keyword = title; state.category = ''; state.filters = {};
+    $('libraryResultsScroll').scrollTop = 0;
     state.searchData = null; state.searchSourceTab = 'top1'; $('librarySearchSources').hidden = true; $('librarySearchSources').replaceChildren();
     $('librarySearch').value = title; $('librarySearchAll').checked = true; $('libraryFilters').hidden = true;
     syncSearchUi();
     placeholder('正在并发搜索多个片源…'); status('正在并发搜索片源，按片源聚合首条结果，也可按片源分开查看。'); $('libraryCancelSearch').hidden = false;
     try {
       await streamSources(title,request.signal,()=>request.id===state.request,data=>applyMultiSourceView(data,false));
-    } catch (error) { if (request.id === state.request) report(error); }
-    finally { if (request.id === state.request) $('libraryCancelSearch').hidden = true; }
+    } catch (error) {
+      if (request.id === state.request) {
+        if (!$('libraryResults').querySelector('.vod-card')) placeholder('搜索中断，请重试或切换片源。');
+        report(error);
+      }
+    } finally { if (request.id === state.request) $('libraryCancelSearch').hidden = true; }
   }
 
   async function loadHome(refresh = false) {
-    if (!state.site) return;
-    const request = begin(); state.category = ''; state.keyword = ''; state.page = 1; state.searchData = null; state.searchSourceTab = 'top1'; $('librarySearchSources').hidden = true; $('librarySearchSources').replaceChildren(); status('正在加载影片…'); placeholder('正在加载…');
+    state.keyword = state.category = '';
+    state.page = 1;
+    state.searchData = null;
+    state.searchSourceTab = 'top1';
+    $('librarySearchSources').hidden = true;
+    $('librarySearchSources').replaceChildren();
+    $('libraryCategories').replaceChildren();
+    state.filterDefinitions = {};
+    state.filters = {};
+    renderFilters();
     syncSearchUi();
-    $('libraryCategories').replaceChildren(); state.filterDefinitions = {}; state.filters = {}; renderFilters();
-    try { const data = await api('/home?site=' + encodeURIComponent(state.site) + (refresh ? '&refresh=1' : ''), undefined, request.signal); if (request.id !== state.request) return; state.filterDefinitions = data.filters || {}; state.filters = {}; renderCategories(data.classes); renderFilters(); renderVideos(data); }
-    catch (error) { if (request.id === state.request && error.name !== 'AbortError') { placeholder(error.code==='SOURCE_REGION_BLOCKED'?'当前地区无法访问此站点，请切换其他片源。':error.verifyUrl?'此站点需要完成人机验证或登录，请点击上方“打开验证页面”完成后再点击“重试”。':'站点暂时没有响应，可切换其他站点或重试。'); report(error); } }
+    if (!state.site) {
+      status('');
+      $('libraryPager').hidden = true;
+      subscriptionPrompt($('libraryResults'));
+      return;
+    }
+    const request = startBrowse('正在加载影片…');
+    try {
+      const data = await api('/home?site=' + encodeURIComponent(state.site) + (refresh ? '&refresh=1' : ''), undefined, request.signal);
+      if (request.id !== state.request) return;
+      state.filterDefinitions = data.filters || {};
+      renderCategories(data.classes);
+      renderFilters();
+      renderVideos(data);
+    } catch (error) {
+      if (request.id !== state.request || error.name === 'AbortError') return;
+      placeholder(error.code === 'SOURCE_REGION_BLOCKED' ? '当前地区无法访问此站点，请切换其他片源。'
+        : error.verifyUrl ? '请先打开验证页面，完成登录或验证后再重试。' : '站点暂时没有响应，可切换其他站点或重试。');
+      report(error);
+    } finally {
+      if (request.id === state.request) request.finish();
+    }
   }
+
   async function loadList(page, refresh = false) {
-    state.searchData = null; state.searchSourceTab = 'top1'; $('librarySearchSources').hidden = true; $('librarySearchSources').replaceChildren();
+    state.searchData = null;
+    state.searchSourceTab = 'top1';
+    state.page = page;
+    $('librarySearchSources').hidden = true;
+    $('librarySearchSources').replaceChildren();
     syncSearchUi();
-    const request = begin(); status('正在读取列表…');
-    try { const query = new URLSearchParams({ site: state.site, category: state.category, keyword: state.keyword, page: String(page), filters: JSON.stringify(state.filters), ...(refresh ? { refresh: '1' } : {}) }); const data = await api('/list?' + query, undefined, request.signal); if (request.id === state.request) renderVideos(data); }
-    catch (error) { if (request.id === state.request) report(error); }
+    const request = startBrowse(state.keyword ? '正在搜索当前片源…' : '正在读取列表…');
+    $('libraryCancelSearch').hidden = !state.keyword;
+    try {
+      const query = new URLSearchParams({ site: state.site, category: state.category, keyword: state.keyword, page: String(page), filters: JSON.stringify(state.filters), ...(refresh ? { refresh: '1' } : {}) });
+      const data = await api('/list?' + query, undefined, request.signal);
+      if (request.id === state.request) renderVideos(data);
+    } catch (error) {
+      if (request.id !== state.request || error.name === 'AbortError') return;
+      placeholder('列表加载失败，可重试或选择其他片源。');
+      report(error);
+    } finally {
+      if (request.id === state.request) {
+        request.finish();
+        $('libraryCancelSearch').hidden = true;
+      }
+    }
   }
 
   function detailLoading(loading) {
@@ -582,17 +765,42 @@
   }
 
   async function loadChannels(refresh = false) {
-    if (!state.liveSource) return;
-    const request = begin(); status('正在读取直播频道…'); $('libraryChannelList').replaceChildren(node('p', 'library-empty', '正在加载频道…'));
+    if (!state.liveSource) {
+      status('');
+      state.channels = [];
+      renderChannels();
+      return;
+    }
+    const previousGroup = state.drawerSource === state.liveSource ? $('libraryLiveGroup').value : '';
+    const request = startBrowse('正在读取直播频道…', true);
     try {
-      const data = await api('/channels?' + new URLSearchParams({ source: state.liveSource, refresh: refresh ? '1' : '0' }), undefined, request.signal); if (request.id !== state.request) return;
-      state.channels = data.channels; state.channelLimit = 300; const groups = [...new Set(data.channels.map(channel => channel.group))]; $('libraryLiveGroup').replaceChildren(option('', '全部分组'), ...groups.map(group => option(group, group))); $('libraryDrawerGroup').replaceChildren(option('', '全部分组'), ...groups.map(group => option(group, group))); state.drawerSource = state.liveSource; renderChannels(); renderDrawer(); status(`已载入 ${data.channels.length} 个频道`);
-    } catch (error) { if(request.id === state.request){state.channels = []; renderChannels(); report(error);} }
+      const data = await api('/channels?' + new URLSearchParams({ source: state.liveSource, refresh: refresh ? '1' : '0' }), undefined, request.signal);
+      if (request.id !== state.request) return;
+      state.channels = data.channels;
+      state.channelLimit = 300;
+      const groups = [...new Set(data.channels.map(channel => channel.group).filter(Boolean))];
+      $('libraryLiveGroup').replaceChildren(option('', '全部分组'), ...groups.map(group => option(group, group)));
+      if (groups.includes(previousGroup)) $('libraryLiveGroup').value = previousGroup;
+      state.drawerSource = state.liveSource;
+      request.finish();
+      renderChannels();
+      renderDrawer();
+      status('已载入 ' + data.channels.length + ' 个频道');
+    } catch (error) {
+      if (request.id !== state.request) return;
+      request.finish();
+      $('libraryChannelList').replaceChildren(node('p', 'library-empty', '频道加载失败，请重试或切换直播源。'));
+      report(error);
+    }
   }
   function renderChannels() {
+    if ($('libraryChannelList').hasAttribute('aria-busy')) return;
     const focusedRow = document.activeElement?.closest?.('.live-channel-row'), focusedChannel = focusedRow?.dataset.channel, focusedFavorite = document.activeElement?.classList.contains('live-favorite');
     const group = $('libraryLiveGroup').value, keyword = $('libraryLiveSearch').value.toLowerCase().trim();
-    const channels = state.channels.filter((channel, index) => (!group || group === channel.group) && (!keyword || channel.name.toLowerCase().includes(keyword) || String(index + 1) === keyword) && (!state.liveFavorites || isFavorite({ kind: 'live', sourceKey: state.liveSource, channelId: channel.id })));
+    const channels = [];
+    for (const [index, channel] of state.channels.entries()) {
+      if ((!group || group === channel.group) && (!keyword || channel.name.toLowerCase().includes(keyword) || String(index + 1) === keyword) && (!state.liveFavorites || isFavorite({ kind: 'live', sourceKey: state.liveSource, channelId: channel.id }))) channels.push({ channel, index });
+    }
     $('libraryChannelList').replaceChildren();
     $('libraryMoreChannels').hidden = channels.length <= state.channelLimit;
     if (!channels.length) {
@@ -600,8 +808,8 @@
       else $('libraryChannelList').append(node('p', 'library-empty', state.channels.length ? '没有找到匹配频道' : '当前直播源没有可用频道'));
       return;
     }
-    for (const channel of channels.slice(0, state.channelLimit)) {
-      const row = node('article', 'live-channel-row'), button = node('button', 'live-channel'), info = node('div'), number = node('span', 'live-channel-number', String(state.channels.indexOf(channel) + 1).padStart(2, '0'));
+    for (const { channel, index } of channels.slice(0, state.channelLimit)) {
+      const row = node('article', 'live-channel-row'), button = node('button', 'live-channel'), info = node('div'), number = node('span', 'live-channel-number', String(index + 1).padStart(2, '0'));
       row.dataset.channel = channel.id;
       button.type = 'button'; info.append(node('strong', '', channel.name), node('span', '', `${channel.group}${channel.lines > 1 ? ` · ${channel.lines} 条线路` : ''}`)); button.append(number, info);
       button.classList.toggle('active', currentPlayback()?.channelId === channel.id);
@@ -697,15 +905,25 @@
         state.mode === 'cast' || state.playerVisible || document.querySelector('dialog[open], #logDrawer.open') ||
         event.target.closest?.('input, select, textarea, [contenteditable]')) return;
     const search = state.shelf !== 'browse' ? $('libraryCollectionSearch') : $(state.mode === 'live' ? 'libraryLiveSearch' : 'librarySearch');
-    if (!search.getClientRects().length) return;
+    const target = search.getClientRects().length ? search : browseViewport().querySelector('.subscription-entry input');
+    if (!target) return;
     event.preventDefault();
-    search.focus();
+    target.focus();
   });
   for (const button of document.querySelectorAll('[data-library-shelf]')) button.addEventListener('click', () => { begin(); state.shelf = button.dataset.libraryShelf; renderShelf(); if (state.shelf !== 'browse') refreshCollection().catch(report); else if (state.mode === 'live') loadChannels(); else loadHome(); });
-  $('librarySavedSource').addEventListener('change', () => switchSource($('librarySavedSource').value));
-  $('libraryManageSources').addEventListener('click', () => { $('librarySourceStatus').textContent = ''; $('librarySourcesDialog').showModal(); });
+  $('librarySavedSource').addEventListener('change', async event => {
+    const selector = event.target;
+    await switchSource(selector.value);
+    if (document.activeElement === document.body && !state.playerVisible && state.mode !== 'cast') selector.focus({ preventScroll: true });
+  });
+  $('libraryManageSources').addEventListener('click', () => {
+    if (!state.changingSubscription) $('librarySourceStatus').textContent = '';
+    $('librarySourcesDialog').showModal();
+    if (!state.config?.sources?.length) $('librarySourceUrl').focus();
+  });
   $('libraryCloseSources').addEventListener('click', () => $('librarySourcesDialog').close());
   const retryCurrentView = () => {
+    if (state.shelf !== 'browse') return refreshCollection().catch(report);
     if (state.mode === 'live') return loadChannels(true);
     if (state.keyword) return $('librarySearchAll').checked ? searchSources(state.keyword) : loadList(state.page || 1, true);
     if (state.category) return loadList(state.page || 1, true);
@@ -840,7 +1058,13 @@
   $('librarySwitchLine').addEventListener('click', () => { const current = currentPlayback(); if (!current || current.kind !== 'live') return; const channel = current.channels.find(value => value.id === current.channelId); state.liveSource = current.sourceKey; playChannel(current.channelId, (current.channelLine + 1) % channel.lines); });
   try { $('libraryAutoNext').checked = localStorage.getItem('mobiletv-auto-next') !== 'off'; } catch {}
   $('libraryAutoNext').addEventListener('change', () => { try { localStorage.setItem('mobiletv-auto-next', $('libraryAutoNext').checked ? 'on' : 'off'); } catch {} });
-  $('tvVideo').addEventListener('ended', () => { const current = currentPlayback(); if (current?.kind === 'vod' && !window.MobileTVPlayerState?.()?.metadata?.isLive && current.episodes.length>1 && $('libraryAutoNext').checked) next(1, true); });
+  function playNextOnEnd() {
+    const current = currentPlayback();
+    if (current?.kind === 'vod' && !window.MobileTVPlayerState?.()?.metadata?.isLive &&
+        current.episodes.length > 1 && $('libraryAutoNext').checked) next(1, true);
+  }
+  $('tvVideo').addEventListener('ended', () => { if (!window.MobileTVPlayerState?.()?.output) playNextOnEnd(); });
+  window.addEventListener('mobiletv-output-ended', playNextOnEnd);
   setInterval(updateControls, 800);
   document.addEventListener('keydown', event => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.repeat || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target?.tagName || '') || event.target?.isContentEditable || document.querySelector('dialog[open]') || $('logDrawer')?.classList.contains('open')) return;
@@ -858,7 +1082,23 @@
   });
   function tuneNumber() { const current = currentPlayback(), digits = Number(state.channelDigits); state.channelDigits = ''; if (current?.kind !== 'live' || current.sessionId !== state.digitSession) return; const channel = current.channels[digits - 1]; if (channel) { state.liveSource = current.sourceKey; playChannel(channel.id); } else showChannelOsd('没有这个频道'); }
   (async () => {
-    try { renderConfig(await api('/config')); await refreshCollection(); state.playback = (await api('/playback')).playback; let mode = 'cast'; try { mode = localStorage.getItem('mobiletv-section') || 'cast'; } catch {} setMode(['cast', 'vod', 'live'].includes(mode) ? mode : 'cast'); updateControls(); }
-    catch (error) { status(error.message, true); }
+    let mode = 'cast';
+    try { mode = localStorage.getItem('mobiletv-section') || 'cast'; } catch {}
+    try {
+      const config = await api('/config');
+      if (state.config || state.changingSubscription) return;
+      renderConfig(config);
+      // Browsing can start as soon as configuration arrives, independently of history and playback.
+      if (state.request === 0) setMode(['cast', 'vod', 'live'].includes(mode) ? mode : 'cast');
+      else if (state.shelf === 'browse') setMode(state.mode);
+    } catch (error) {
+      status(error.message, true);
+    } finally {
+      refreshCollection().catch(() => toast('暂时无法读取历史和收藏'));
+      api('/playback').then(result => {
+        if (!state.playback) state.playback = result.playback;
+        updateControls();
+      }).catch(() => {});
+    }
   })();
 })();

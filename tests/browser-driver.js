@@ -48,7 +48,14 @@ async function browserDriver(profile, { gpu = false, media = false, extraArgs = 
     networkLog:()=>networkLog.slice(),
     mediaProperties:()=>Object.values(mediaProperties),
     async gpuDiagnostics() {const { gpu } = await command('SystemInfo.getInfo');return {devices:gpu.devices.map(({vendorString,deviceString})=>({vendorString,deviceString})),features:gpu.featureStatus,renderer:gpu.auxAttributes?.glRenderer};},
-    async key(key,{shift=false}={}) {const code=key.length===1?(/^\d$/.test(key)?'Digit':'Key')+key.toUpperCase():key,virtual=({Tab:9,Enter:13,Escape:27,ArrowUp:38,ArrowDown:40,ArrowLeft:37,ArrowRight:39,PageUp:33,PageDown:34})[key]||(key.length===1?key.toUpperCase().charCodeAt(0):0);for(const type of ['keyDown','keyUp'])await command('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode:virtual,nativeVirtualKeyCode:virtual,modifiers:shift?8:0},session);},
+    async key(key, { shift = false, text } = {}) {
+      const code = key.length === 1 ? (/^\d$/.test(key) ? 'Digit' : 'Key') + key.toUpperCase() : key;
+      const virtual = ({ Tab: 9, Enter: 13, Escape: 27, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, PageUp: 33, PageDown: 34 })[key] || (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+      for (const type of ['keyDown', 'keyUp']) {
+        await command('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: virtual,
+          nativeVirtualKeyCode: virtual, modifiers: shift ? 8 : 0, text: type === 'keyDown' ? text : undefined }, session);
+      }
+    },
     async viewport(width, height) { await command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }, session); },
     async click(selector) {const point=await evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);await command('Input.dispatchMouseEvent',{type:'mouseMoved',...point},session);for(const type of ['mousePressed','mouseReleased'])await command('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1},session);},
     async navigate(url) { await command('Page.navigate', { url }, session); },

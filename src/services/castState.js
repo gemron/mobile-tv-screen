@@ -44,6 +44,7 @@ class CastStateService extends EventEmitter {
       startPositionUnit: 'auto',
       updatedAt: Date.now(),
       sessionId: 0,
+      output: null,
     };
 
     // Monotonic anchor for O(1) position interpolation
@@ -70,7 +71,8 @@ class CastStateService extends EventEmitter {
    */
   getLivePosition() {
     let pos = this.state.position;
-    if (this.state.status === 'PLAYING' && this.state.mediaType !== 'image' && this.state.mediaType !== 'mirror') {
+    const transferring = this.state.output && this.state.output.status !== 'connected';
+    if (!transferring && this.state.status === 'PLAYING' && this.state.mediaType !== 'image' && this.state.mediaType !== 'mirror') {
       const elapsedSec = Math.max(0, (performance.now() - this._anchorTimeMs) / 1000) * (this.state.playbackRate || 1);
       pos += elapsedSec;
       if (this.state.duration > 0 && pos > this.state.duration) {
@@ -87,6 +89,7 @@ class CastStateService extends EventEmitter {
     return {
       ...this.state,
       metadata: { ...this.state.metadata },
+      output: this.state.output && { ...this.state.output },
       position: Number(this.getLivePosition().toFixed(2)),
       protocols: {
         dlna: { ...this.protocols.dlna },
@@ -145,6 +148,7 @@ class CastStateService extends EventEmitter {
     const resolvedType = this.inferMediaType(url, metadata.mimeType, mediaType);
     const initialPos = startPositionUnit === 'seconds' || startPosition > 1 ? Number(startPosition) || 0 : 0;
 
+    this.setOutput(null, {}, false);
     this.state.sessionId += 1;
     this.state.protocol = protocol;
     this.state.mediaType = resolvedType;
@@ -229,7 +233,28 @@ class CastStateService extends EventEmitter {
     return this.getSnapshot();
   }
 
+  // A renderer owns its own volume and always plays at normal speed.
+  // Change these together so local playback never adopts the TV's settings.
+  setOutput(output, settings = {}, publish = true) {
+    if (!output && !this.state.output) return;
+    this._commitPositionAnchor();
+    if (output && !this.state.output) {
+      const { volume, muted, playbackRate } = this.state;
+      this._localSettings = { volume, muted, playbackRate };
+      this.state.playbackRate = 1;
+    }
+    if (!output) {
+      Object.assign(this.state, this._localSettings);
+      this._localSettings = null;
+    }
+    Object.assign(this.state, settings);
+    this.state.output = output;
+    this.state.updatedAt = Date.now();
+    if (publish) this.emit('stateChange', this.getSnapshot());
+  }
+
   stop(source = 'Local') {
+    this.setOutput(null, {}, false);
     const prev = this.state.status;
     this.state.status = 'IDLE';
     this.state.url = '';
@@ -250,6 +275,7 @@ class CastStateService extends EventEmitter {
   }
 
   seek(targetSeconds, source = 'Local') {
+    if (this.state.output && !this.state.output.seekable) return this.getSnapshot();
     const clamped = Math.max(0, Number(targetSeconds) || 0);
     this.state.position = this.state.duration > 0 ? Math.min(clamped, this.state.duration) : clamped;
     this.state.updatedAt = Date.now();
@@ -315,7 +341,7 @@ class CastStateService extends EventEmitter {
       this.state.streamMode = streamMode;
       changed = true;
     }
-    if (playbackRate !== undefined && Number(playbackRate) > 0) {
+    if (!this.state.output && playbackRate !== undefined && Number(playbackRate) > 0) {
       this._commitPositionAnchor();
       this.state.playbackRate = Number(playbackRate);
       changed = true;

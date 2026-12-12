@@ -3,21 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta name="theme-color" content="#edf5ff" />
+  <meta name="theme-color" content="#ffffff" />
   <title>投屏 · MobileTV</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="stylesheet" href="/css/style.css" />
   <link rel="stylesheet" href="/css/library.css" />
   <link rel="stylesheet" href="/css/subtitles.css" />
   <link rel="stylesheet" href="/css/workspace.css" />
+  <link rel="stylesheet" href="/css/output.css" />
 </head>
 <body class="tv-workspace">
   <header class="topbar">
-    <a class="brand" id="brandHome" href="/" aria-label="MobileTV 投屏首页"><img class="brand-icon brand-logo" src="/favicon.svg" alt="" width="42" height="42" /><span><span class="brand-title">MobileTV</span><span class="brand-sub" id="headerDeviceName">本机接收器</span></span></a>
+    <a class="brand" id="brandHome" href="/" aria-label="MobileTV 投屏首页"><img class="brand-icon brand-logo" src="/favicon.svg" alt="" width="42" height="42" /><span class="brand-title">Mobile<span>TV</span></span></a>
     <nav class="app-nav" aria-label="主要功能">
       <button type="button" class="active" data-library-nav="cast" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cast" /></svg>投屏</button>
-      <button type="button" data-library-nav="vod" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play" /></svg>影视片库</button>
-      <button type="button" data-library-nav="live" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg>直播</button>
+      <button type="button" data-library-nav="vod" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#film" /></svg>影视片库</button>
+      <button type="button" data-library-nav="live" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#live" /></svg>直播</button>
     </nav>
     <div class="header-actions">
       <span class="connection-status"><span class="dot" id="dotWs"></span><span id="lblWs">正在连接</span></span><span class="header-divider"></span>
@@ -32,48 +33,72 @@
     <div class="cast-dashboard">
       <section class="cast-hero" aria-labelledby="castTitle">
         <div class="cast-hero-content">
-          <span class="cast-hero-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cast" /></svg></span>
           <h1 id="castTitle" tabindex="-1">手机投屏</h1>
-          <p>让手机和电脑连接同一个 Wi-Fi。<br />用手机相机扫码，或从视频 App 发起投屏。</p>
-          <button type="button" class="btn hero-library" id="openFilmLibrary"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play" /></svg>打开影视片库<svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow" /></svg></button>
+          <p>手机和电脑连接同一 Wi-Fi，点击视频 App 的 <span class="tv-mark">TV</span> 图标<br />选择设备 <strong id="receiverName">MobileTV</strong></p>
+          <div class="hero-actions">
+            <button type="button" class="btn hero-library" id="openFilmLibrary"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play" /></svg>打开影视片库</button>
+            <button type="button" class="btn hero-help" id="openCastGuide"><svg class="icon" aria-hidden="true"><use href="/icons.svg#help" /></svg>投屏指南</button>
+          </div>
         </div>
       </section>
       <section class="card connect-card" aria-labelledby="connectTitle">
-        <div class="section-heading"><h2 id="connectTitle">扫码连接</h2><span class="chip" id="clientCountChip">等待手机连接</span></div>
-        <div class="qr-wrap"><div class="qr-frame"><img id="qrImg" alt="手机连接此大屏的二维码" width="200" height="200" /></div></div>
-        <div class="receiver-identity">
-          <svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg>
-          <div><span class="mini-label">接收设备</span><strong id="receiverName">MobileTV</strong></div>
-          <span class="network-line" id="guideIpAndroid"></span>
+        <div class="section-heading"><h2 id="connectTitle"><svg class="icon" aria-hidden="true"><use href="/icons.svg#scan" /></svg>扫码连接</h2><span id="clientCountChip" role="status">等待手机连接</span></div>
+        <p>用手机相机扫码，遥控播放或上传文件</p>
+        <div class="qr-wrap">
+          <button class="qr-frame" id="expandQr" type="button" title="放大二维码" aria-label="放大连接二维码" disabled>
+            <img id="qrImg" alt="手机连接此大屏的二维码" width="240" height="240" />
+            <span id="qrPlaceholder">正在生成二维码…</span>
+            <span class="qr-zoom"><svg class="icon" aria-hidden="true"><use href="/icons.svg#fullscreen" /></svg></span>
+          </button>
         </div>
-        <div class="connection-link"><span class="qr-url" id="mobileUrlText">正在生成连接地址…</span><button class="icon-btn" id="btnCopyUrl" title="复制手机连接地址" aria-label="复制手机连接地址"><svg class="icon"><use href="/icons.svg#copy" /></svg></button></div>
+        <div class="network-line"><svg class="icon" aria-hidden="true"><use href="/icons.svg#wifi" /></svg><span id="guideIpAndroid"></span><button class="text-button" id="changeNetwork" type="button">切换网络</button></div>
+        <div class="connection-link"><span class="qr-url" id="mobileUrlText">正在生成连接地址…</span><button class="icon-btn" id="btnCopyUrl" title="复制手机连接地址" aria-label="复制手机连接地址"><svg class="icon" aria-hidden="true"><use href="/icons.svg#copy" /></svg></button></div>
       </section>
       <section class="card link-cast-card" aria-labelledby="linkCastTitle">
-        <div class="section-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#link" /></svg></span><h2 id="linkCastTitle">链接投屏</h2></div>
-        <div class="cast-bar"><input class="input-box" id="quickUrlInput" type="url" aria-label="媒体链接" aria-describedby="quickCastHint" placeholder="粘贴视频、直播或图片链接" autocomplete="off" /><button class="btn btn-primary" id="btnQuickCast">开始投屏<svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow" /></svg></button></div>
-        <p class="field-hint" id="quickCastHint" aria-live="polite">支持 MP4、M3U8、FLV 等媒体直链</p>
-      </section>
-      <section class="card app-cast-card" aria-labelledby="appCastTitle">
-        <div class="section-heading"><span class="feature-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#phone" /></svg></span><h2 id="appCastTitle">从视频 App 投屏</h2></div>
-        <p>点击视频里的 <span class="tv-mark">TV</span> 投屏图标，选择这台设备。</p>
-        <div class="protocol-status" aria-label="投屏服务状态"><span><i class="dot" id="dotDlna"></i><span id="lblDlna">DLNA</span></span><span><i class="dot" id="dotAirplay"></i><span id="lblAirplay">AirPlay</span></span><span><i class="dot" id="dotTvbox"></i><span id="lblTvbox">影视</span></span></div>
+        <div class="section-heading"><h2 id="linkCastTitle"><svg class="icon" aria-hidden="true"><use href="/icons.svg#link" /></svg>链接投屏</h2><p class="field-hint" id="quickCastHint" aria-live="polite">支持 MP4、M3U8、FLV 等媒体直链</p></div>
+        <div class="cast-bar">
+          <div class="cast-field">
+            <input class="input-box" id="quickUrlInput" type="url" aria-label="媒体链接" aria-describedby="quickCastHint" placeholder="粘贴视频、直播或图片链接" autocomplete="off" spellcheck="false" />
+            <button class="icon-btn" id="clearQuickUrl" type="button" aria-label="清空链接" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#close" /></svg></button>
+          </div>
+          <button class="btn btn-primary" id="btnQuickCast">开始投屏<svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow" /></svg></button>
+        </div>
       </section>
     </div>
-    <section class="card history-card" aria-labelledby="historyTitle"><div class="section-heading"><h2 id="historyTitle">最近投屏</h2><span class="mini-label" id="historyCountChip">0 条记录</span></div><div class="history-list" id="historyList"><div class="empty-state"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock" /></svg><p>还没有投屏记录</p></div></div></section>
-    <details class="connection-help"><summary><svg class="icon"><use href="/icons.svg#phone" /></svg><span>连接帮助</span><span class="help-summary">Android、iPhone 与屏幕镜像</span><svg class="icon chevron"><use href="/icons.svg#chevron" /></svg></summary><div class="guides-grid">
+    <section class="card history-card" aria-labelledby="historyTitle">
+      <div class="section-heading"><h2 id="historyTitle"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock" /></svg>最近投屏</h2><span class="mini-label" id="historyCountChip">0 条记录</span></div>
+      <div class="history-list" id="historyList"></div>
+      <div class="empty-state" id="historyEmpty">
+        <span class="sample-icon"><svg class="icon" aria-hidden="true"><use href="/icons.svg#live" /></svg></span><p>还没有投屏记录</p>
+        <button type="button" class="text-button" id="playSample">播放示例视频<svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron" /></svg></button>
+      </div>
+    </section>
+    <footer class="page-footer">
+      <div class="protocol-status" aria-label="投屏服务状态"><span><i class="dot" id="dotDlna"></i><span id="lblDlna">DLNA</span></span><span><i class="dot" id="dotAirplay"></i><span id="lblAirplay">AirPlay</span></span><span><i class="dot" id="dotTvbox"></i><span id="lblTvbox">影视</span></span></div>
+      <span>仅供学习研究 · 禁止商业售卖</span>
+      <button class="text-button" id="btnOpenLogs"><svg class="icon" aria-hidden="true"><use href="/icons.svg#log" /></svg>连接诊断<svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron" /></svg></button>
+    </footer>
+  </main>
+  <dialog class="app-dialog qr-dialog" id="qrDialog" aria-labelledby="qrTitle">
+    <div class="dialog-heading"><h2 id="qrTitle">扫码连接</h2><button type="button" class="icon-btn" id="closeQr" aria-label="关闭二维码"><svg class="icon" aria-hidden="true"><use href="/icons.svg#close" /></svg></button></div>
+    <img id="largeQr" alt="放大的手机连接二维码" />
+    <p>连接同一 Wi-Fi 后扫码，遥控 <strong id="headerDeviceName">本机接收器</strong></p>
+  </dialog>
+  <dialog class="app-dialog guide-dialog" id="castGuide" aria-labelledby="guideTitle">
+    <div class="dialog-heading"><h2 id="guideTitle">投屏指南</h2><button type="button" class="icon-btn" id="closeCastGuide" aria-label="关闭投屏指南"><svg class="icon" aria-hidden="true"><use href="/icons.svg#close" /></svg></button></div>
+    <div class="guides-grid">
       <article><h3>Android / OK影视</h3><p>在视频播放页点击 TV，选择 <strong id="guideNameAndroid">这台大屏</strong>。也可扫码上传手机文件。</p><p class="hint">Android 17 请允许发送 App 访问“附近设备 / 本地网络”；旧版本没有权限入口时，先更新 App。</p></article>
       <article><h3>iPhone / iPad</h3><p>支持 DLNA 的 App 可选择 <strong id="guideNameApple">这台大屏</strong>；基础 AirPlay 视频请选择带“AirPlay”后缀的设备。</p><p class="hint">AirPlay 尚未经过苹果真机验证，暂不支持控制中心屏幕镜像、音频输出和受保护的视频。</p></article>
       <article><h3>整个手机屏幕</h3><p>Android 可使用 Windows 无线显示器。网页屏幕与相机共享需要浏览器和安全连接支持。</p><button class="text-button" id="btnMiracast">打开 Windows 无线显示器<svg class="icon"><use href="/icons.svg#arrow" /></svg></button></article>
-    </div></details>
-    <footer class="page-footer"><span><svg class="icon"><use href="/icons.svg#wifi" /></svg>仅供学习研究 · 禁止商业售卖</span><button class="text-button" id="btnOpenLogs">连接诊断<svg class="icon"><use href="/icons.svg#chevron" /></svg></button></footer>
-  </main>
+    </div>
+  </dialog>
 
   <main class="library-view" id="libraryView" hidden>
     <section class="library-heading">
       <h1 id="libraryTitle" tabindex="-1">影视片库</h1>
-      <div class="library-source-switch"><label for="librarySavedSource">订阅</label><select class="library-select" id="librarySavedSource" aria-label="已保存的订阅地址"><option value="">添加订阅地址</option></select><button type="button" class="btn" id="libraryManageSources">片源管理</button><button type="button" class="btn" id="libraryAccounts">账号</button></div>
+      <div class="library-source-switch"><label for="librarySavedSource">订阅</label><select class="library-select" id="librarySavedSource" aria-label="已保存的订阅地址"><option value="">添加订阅地址</option></select><button type="button" class="btn" id="libraryManageSources"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg>片源管理</button><button type="button" class="btn" id="libraryAccounts"><svg class="icon" aria-hidden="true"><use href="/icons.svg#user" /></svg>账号</button></div>
     </section>
-    <div class="library-browse-bar"><nav class="library-shelves" aria-label="我的片库"><button type="button" class="active" data-library-shelf="browse" aria-pressed="true">浏览</button><button type="button" data-library-shelf="history" aria-pressed="false">播放历史 <span id="libraryHistoryCount">0</span></button><button type="button" data-library-shelf="favorites" aria-pressed="false">收藏 <span id="libraryFavoriteCount">0</span></button></nav><button type="button" class="text-button" id="libraryRetry">刷新</button></div>
+    <div class="library-browse-bar"><nav class="library-shelves" aria-label="我的片库"><button type="button" class="active" data-library-shelf="browse" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#grid" /></svg>浏览</button><button type="button" data-library-shelf="history" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock" /></svg>播放历史 <span id="libraryHistoryCount">0</span></button><button type="button" data-library-shelf="favorites" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#star" /></svg>收藏 <span id="libraryFavoriteCount">0</span></button></nav><button type="button" class="text-button" id="libraryRetry"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>刷新</button></div>
     <div class="library-status-row"><p class="library-status" id="libraryStatus" role="status" aria-live="polite">导入自己的配置后，在电脑浏览和播放。</p><button type="button" class="btn" id="libraryApiSearch" hidden>用点播接口搜索</button><button type="button" class="btn" id="libraryVerify" hidden>打开验证页面</button><button type="button" class="btn" id="libraryVerifyRetry" hidden>重试</button></div>
     <section class="library-pane" id="libraryCollection" aria-label="历史与收藏" hidden>
       <div class="collection-heading"><p id="libraryCollectionNote"></p><div class="collection-tools"><input class="input-box collection-search" id="libraryCollectionSearch" type="search" maxlength="100" placeholder="搜索历史记录（片名 / 集数 / 频道）" aria-label="搜索历史与收藏" /><button type="button" class="text-button" id="libraryClearHistory" hidden>清空历史</button></div></div>
@@ -155,7 +180,16 @@
   <section class="player-stage" id="playerStage" tabindex="-1" aria-label="大屏播放器">
     <div class="player-window-drag" aria-hidden="true"></div>
     <aside class="live-channel-drawer" id="libraryChannelDrawer" aria-label="正在播放的频道表" hidden><div class="live-drawer-heading"><h2>频道表</h2><button type="button" class="icon-btn" id="libraryCloseChannels" aria-label="关闭频道表">×</button></div><input class="input-box" id="libraryDrawerSearch" type="search" aria-label="查找频道" placeholder="频道名称 / 编号" /><select class="library-select" id="libraryDrawerGroup" aria-label="筛选频道分组"><option value="">全部分组</option></select><div class="live-drawer-list" id="libraryDrawerList"></div><p class="field-hint">↑ ↓ 选择 · Enter 换台 · Esc 关闭</p></aside><div class="live-channel-osd" id="libraryChannelOsd" role="status" hidden></div>
-    <div class="media-viewport" id="mediaViewport"><video id="tvVideo" playsinline preload="auto" crossorigin="anonymous"></video><video id="tvMirrorVideo" playsinline autoplay muted></video><img id="tvImage" alt="投屏图片" /><div class="audio-stage" id="audioStage"><div class="audio-disc"><svg class="icon"><use href="/icons.svg#volume" /></svg></div><h2 id="audioTitle">音频投屏中</h2><p id="audioArtist"></p></div><div class="buffering-pill" id="bufferingPill" role="status">正在加载内容…</div></div>
+    <div class="media-viewport" id="mediaViewport"><video id="tvVideo" playsinline preload="auto" crossorigin="anonymous"></video><video id="tvMirrorVideo" playsinline autoplay muted></video><img id="tvImage" alt="投屏图片" /><div class="audio-stage" id="audioStage"><div class="audio-disc"><svg class="icon"><use href="/icons.svg#volume" /></svg></div><h2 id="audioTitle">音频投屏中</h2><p id="audioArtist"></p></div><div class="playback-feedback"><span class="buffering-pill" id="bufferingPill" role="status">正在加载内容…</span><button type="button" class="btn" id="btnRetryStream" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>重新加载</button></div>
+      <div id="outputStage" hidden>
+        <div class="output-emblem"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cast" /></svg></div>
+        <p id="outputStatus" role="status"></p>
+        <h2 id="outputName"></h2>
+        <p id="outputTitle"></p>
+        <p id="outputVolumeHint" hidden>请在接收设备上调节音量</p>
+        <button class="btn" type="button" id="btnReturnLocal"><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg><span>切回本机</span></button>
+      </div>
+    </div>
     <div class="player-top-hud">
       <div class="hud-title-wrap"><div class="hud-title" id="hudTitle">正在播放</div><div class="hud-subtitle" id="hudSubtitle">来自手机的投屏</div></div>
       <div class="player-header-actions">
@@ -168,6 +202,7 @@
           <label id="libraryQualityLabel" hidden><select class="library-select" id="libraryQuality" aria-label="视频画质"></select></label>
           <label id="libraryAutoNextLabel" title="本集结束后自动播放下一集"><input type="checkbox" id="libraryAutoNext" aria-label="自动连播" checked /> 连播</label>
         </div>
+        <button class="btn" type="button" id="btnOutput" title="投到设备" aria-label="投到设备" aria-haspopup="dialog" aria-controls="outputDialog" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#cast" /></svg><span>投到设备</span></button>
         <button class="btn player-stop" id="btnStopCast">结束投屏<svg class="icon"><use href="/icons.svg#close" /></svg></button>
       </div>
     </div>
@@ -181,7 +216,7 @@
   </section>
 
   <dialog class="app-dialog" id="settingsDialog" aria-labelledby="settingsTitle">
-    <div class="dialog-heading"><div><span class="eyebrow">MAKE IT YOURS</span><h2 id="settingsTitle">设备设置</h2></div><button class="icon-btn" id="btnCloseSettings" aria-label="关闭设备设置"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div>
+    <div class="dialog-heading"><div><h2 id="settingsTitle">设备设置</h2></div><button class="icon-btn" id="btnCloseSettings" aria-label="关闭设备设置"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div>
     <label class="field-label" for="deviceNameInput">大屏名称</label>
     <div class="device-name-row"><input class="input-box" id="deviceNameInput" type="text" maxlength="40" placeholder="为大屏起个名字" /><button class="btn btn-primary" id="btnSaveName">保存</button></div>
     <label class="field-label" for="ipSelect">连接网络</label>
@@ -248,9 +283,10 @@
     <p class="field-hint" id="subtitleImageStyleNote" hidden>图像字幕按原图合入画面。此处设置用于文字字幕。</p>
   </section>
 </dialog>
-  <dialog class="app-dialog keyboard-dialog" id="keyboardDialog" aria-labelledby="keyboardTitle"><div class="dialog-heading"><div><span class="eyebrow">AT YOUR FINGERTIPS</span><h2 id="keyboardTitle">键盘快捷键</h2></div><button class="icon-btn" id="btnCloseKeyboard" aria-label="关闭快捷键帮助"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="shortcut-list"><div><span>播放 / 暂停</span><span><kbd>Space</kbd> <kbd>K</kbd></span></div><div><span>后退 / 前进 10 秒</span><span><kbd>←</kbd> <kbd>→</kbd></span></div><div><span>调节音量</span><span><kbd>↓</kbd> <kbd>↑</kbd></span></div><div><span>上一集 / 上一台</span><kbd>P</kbd></div><div><span>下一集 / 下一台</span><kbd>N</kbd></div><div><span>静音 / 取消静音</span><kbd>M</kbd></div><div><span>进入 / 退出全屏</span><kbd>F</kbd></div><div><span>字幕搜索与选择</span><kbd>S</kbd></div><div><span>收起面板 / 退出全屏</span><kbd>Esc</kbd></div><div><span>查看快捷键</span><kbd>?</kbd></div></div><p class="field-hint">Tab 切换操作，Enter 确认。播放快捷键在投屏时生效。</p></dialog>
+  <dialog class="app-dialog keyboard-dialog" id="keyboardDialog" aria-labelledby="keyboardTitle"><div class="dialog-heading"><div><h2 id="keyboardTitle">键盘快捷键</h2></div><button class="icon-btn" id="btnCloseKeyboard" aria-label="关闭快捷键帮助"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="shortcut-list"><div><span>播放 / 暂停</span><span><kbd>Space</kbd> <kbd>K</kbd></span></div><div><span>后退 / 前进 10 秒</span><span><kbd>←</kbd> <kbd>→</kbd></span></div><div><span>调节音量</span><span><kbd>↓</kbd> <kbd>↑</kbd></span></div><div><span>上一集 / 上一台</span><kbd>P</kbd></div><div><span>下一集 / 下一台</span><kbd>N</kbd></div><div><span>静音 / 取消静音</span><kbd>M</kbd></div><div><span>进入 / 退出全屏</span><kbd>F</kbd></div><div><span>字幕搜索与选择</span><kbd>S</kbd></div><div><span>收起面板 / 退出全屏</span><kbd>Esc</kbd></div><div><span>定位链接或搜索框</span><kbd>/</kbd></div><div><span>查看快捷键</span><kbd>?</kbd></div></div><p class="field-hint">Tab 切换操作，Enter 确认。播放快捷键在投屏时生效。</p></dialog>
   <button class="log-backdrop" id="logBackdrop" aria-label="关闭连接诊断" hidden></button><aside class="log-drawer" id="logDrawer" role="dialog" aria-modal="true" aria-hidden="true" aria-label="连接诊断"><div class="log-header"><div><span class="eyebrow">CONNECTION</span><h2>连接诊断</h2></div><button class="icon-btn" id="btnCloseLogs" aria-label="关闭连接诊断"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="log-body" id="logBody"></div></aside>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/js/output.js"></script>
   <script src="/js/ui.js"></script><script src="/vendor/hls/hls.min.js"></script><script src="/vendor/mpegts/mpegts.js"></script><script src="/js/danmaku.js"></script><script src="/js/subtitles.js"></script><script src="/js/media-tracks.js"></script><script src="/js/remux-player.js"></script><script src="/js/tv.js"></script><script src="/js/player-controls.js"></script><script src="/js/artwork.js"></script><script src="/js/library.js"></script><script src="/js/skip-segments.js"></script><script src="/js/adfilter.js"></script>
   <script src="/js/updates.js"></script>
 </body>

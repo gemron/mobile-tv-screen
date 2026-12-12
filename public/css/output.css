@@ -1,0 +1,140 @@
+#btnOutput {
+  flex: none;
+  gap: 7px;
+  padding-inline: 13px;
+  border-color: #ffffff47;
+  background: #0c1e388c;
+  backdrop-filter: blur(10px);
+  color: white;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#btnOutput:hover { background: #234c75bf; }
+#btnOutput .icon { width: 18px; height: 18px; }
+.remote-output #btnOutput { color: #d3efff; background: #124275d9; border-color: #84cbffa6; }
+.now-playing { position: relative; }
+.now-playing:has(#btnOutput:not([hidden])) .now-status .icon { display: none; }
+.now-playing:has(#btnOutput:not([hidden])) .now-status::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #8de8ee;
+}
+.now-playing #btnOutput {
+  position: absolute;
+  inset: calc(var(--inset) - 2px) var(--inset) auto auto;
+  min-height: 36px;
+  padding-block: 5px;
+  border-radius: 22px;
+  font-weight: 600;
+  font-size: 13px;
+  background: #f1f8ffed;
+  color: #0c3162;
+  box-shadow: 0 3px 12px #04153425;
+}
+.now-playing #btnOutput::after { content: ''; position: absolute; inset: -4px; }
+.now-playing #btnOutput:hover { background: white; }
+.now-playing #btnOutput:focus-visible { outline-color: white; }
+.mobile-page.remote-output #nowMeta { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-height: 720px) {
+  .now-playing #btnOutput { top: 12px; }
+}
+@media (max-width: 1000px) {
+  .player-top-hud:has(#btnOutput:not([hidden])) { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .player-header-actions #btnOutput { grid-column: 2; grid-row: 1; }
+  #btnOutput:not([hidden]) + .player-stop { grid-column: 3; }
+}
+@media (max-width: 600px) {
+  .player-header-actions #btnOutput { padding-inline: 10px; }
+  .player-header-actions #btnOutput span { display: none; }
+  .player-top-hud .hud-subtitle { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+}
+
+.output-dialog > .dialog-heading { margin-bottom: 0; align-items: center; }
+.output-dialog .output-hint, .output-toolbar { color: var(--text-secondary); font-size: 13px; line-height: 1.7; }
+.output-dialog .output-hint { text-wrap: balance; }
+.output-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 10px; }
+#btnRefreshOutputs { min-height: 44px; flex: none; }
+#btnRefreshOutputs[aria-disabled="true"] { cursor: progress; text-decoration: none; }
+#btnRefreshOutputs[aria-disabled="true"] .icon { animation: output-spin 1.2s linear infinite; }
+@keyframes output-spin { to { transform: rotate(1turn); } }
+.output-devices { display: grid; gap: 8px; }
+.output-device, .output-target {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+  padding: 14px;
+  background: var(--surface-soft);
+  border: 1px solid var(--border-subtle);
+  border-radius: 14px;
+  color: var(--text-primary);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.output-device { transition: background .15s, border-color .15s; }
+.output-device:hover, .output-device:focus-visible, .output-target {
+  background: var(--accent-soft);
+  border-color: var(--accent-border);
+}
+:is(.output-target, .output-device) > .icon:first-child { width: 24px; height: 24px; color: var(--accent); }
+.output-device > .icon:last-child { margin-left: auto; width: 16px; height: 16px; color: var(--text-muted); }
+.output-device small { display: block; color: var(--text-muted); margin-top: 2px; font-size: 12px; }
+.output-error:not(:empty) { margin: 4px 0 12px; color: var(--danger); font-size: 13px; overflow-wrap: anywhere; }
+#btnDisconnectOutput { width: 100%; min-height: 44px; margin-top: 18px; }
+
+/* Let the two HUD rows size themselves around the receiver status, even when episode tools wrap. */
+.remote-output.casting-active .player-stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  cursor: auto;
+  background: linear-gradient(#041531e6, #09223ace 50%, #040f22f5), #061631 url('/images/cast-coast.webp') center / cover;
+}
+.remote-output .player-stage :is(.player-top-hud, .player-bottom-hud) {
+  position: relative;
+  opacity: 1;
+  pointer-events: auto;
+}
+.remote-output .player-top-hud { grid-row: 1; }
+.remote-output .media-viewport { grid-row: 2; overflow-y: auto; }
+.remote-output .media-viewport > :not(#outputStage),
+.remote-output :is(#btnSubtitles, #selectRate, #playerRate, #playerOptions),
+:root:not(:fullscreen) .remote-output .playback-actions { display: none !important; }
+.remote-output :is(input[type="range"], .seek-track .seek-slider):disabled { cursor: not-allowed; opacity: .45; }
+.remote-output .seek-track:has(:disabled) .seek-preview { display: none; }
+#outputStage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-block: auto;
+  padding: 6px 20px;
+  width: 100%;
+  text-align: center;
+  text-shadow: 0 1px 6px #05163080;
+}
+.output-emblem {
+  --diameter: clamp(78px, 13vh, 120px);
+  display: grid;
+  place-items: center;
+  width: var(--diameter);
+  height: var(--diameter);
+  border: 1px solid #bce9ff59;
+  border-radius: 50%;
+  color: #d5efff;
+  background: #79bcff20;
+  box-shadow: 0 0 0 10px #92d6ff0c;
+  margin: 10px 0 24px;
+}
+.output-emblem .icon { width: 44%; height: 44%; stroke-width: 1.5; }
+#outputStatus { font-size: 14px; color: #c4e7ff; letter-spacing: 1px; }
+#outputName, #outputTitle { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#outputName { font-size: clamp(24px, 4vw, 44px); margin: 4px 0; }
+#outputTitle { color: #d5e6fa; font-size: clamp(14px, 1.55vw, 20px); }
+#outputVolumeHint { font-size: 13px; color: #c4e7ff; margin-top: 6px; }
+#outputStage #btnReturnLocal { margin-top: clamp(16px, 4vh, 36px); border: 1px solid #ffffff52; min-height: 44px; }
+@media (max-height: 620px) {
+  .output-emblem { display: none; }
+  #outputName { font-size: 24px; }
+  #outputStage #btnReturnLocal { margin-top: 10px; }
+}

@@ -72,8 +72,9 @@ function parseDidlMetadata(rawMeta) {
   const result = { title: '', artist: '', album: '', artwork: '', mimeType: '', duration: 0 };
   if (!rawMeta || typeof rawMeta !== 'string') return result;
 
+  // Only unwrap an encoded DIDL document. Entities inside a decoded title are still XML text.
+  const decoded = rawMeta.trimStart().startsWith('&lt;') ? unescapeXml(rawMeta) : rawMeta;
   try {
-    const decoded = rawMeta.includes('&lt;') ? unescapeXml(rawMeta) : rawMeta;
     const parsed = parseXml(decoded);
     const didl = parsed['DIDL-Lite'] || parsed;
     const item = Array.isArray(didl?.item) ? didl.item[0] : didl?.item || didl?.container;
@@ -87,6 +88,7 @@ function parseDidlMetadata(rawMeta) {
     };
 
     result.title = textOf(item.title);
+    result.isLive = textOf(item.class) === 'object.item.videoItem.videoBroadcast';
     result.artist = textOf(item.artist) || textOf(item.creator) || textOf(item.author);
     result.album = textOf(item.album);
     result.artwork = textOf(item.albumArtURI);
@@ -104,11 +106,10 @@ function parseDidlMetadata(rawMeta) {
     }
   } catch {
     // Fallback regex extraction for malformed DIDL-Lite from some apps
-    const decoded = unescapeXml(rawMeta);
     const titleMatch = decoded.match(/<dc:title[^>]*>([^<]+)<\/dc:title>/i);
-    if (titleMatch) result.title = titleMatch[1].trim();
+    if (titleMatch) result.title = unescapeXml(titleMatch[1].trim());
     const artMatch = decoded.match(/<upnp:albumArtURI[^>]*>([^<]+)<\/upnp:albumArtURI>/i);
-    if (artMatch) result.artwork = artMatch[1].trim();
+    if (artMatch) result.artwork = unescapeXml(artMatch[1].trim());
   }
   return result;
 }

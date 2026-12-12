@@ -10,6 +10,7 @@ const WebSocket = require('ws');
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'MobileTV buffer browser '));
 process.env.MOBILETV_DATA_DIR = path.join(sandbox, 'data');
 const { createAppServer } = require('../src/server');
+const castState = require('../src/services/castState');
 let receiver, origin, browser, socket, session, offline = false, blocked = 0;
 let sequence = 0;
 const pending = new Map();
@@ -35,18 +36,24 @@ async function waitFor(expression, timeout = 30000) {
 
 async function main() {
   const media = path.join(sandbox, 'media');
+  let manifestUnavailable = true;
+  let expired = true;
+  const segments = [];
   fs.mkdirSync(media);
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=480x270:rate=25:duration=75', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '30', '-g', '50', '-sc_threshold', '0', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_filename', path.join(media, 'seg-%03d.ts'), path.join(media, 'index.m3u8')], { windowsHide: true, timeout: 60000 });
   origin = http.createServer(async (req, res) => {
     if (offline) { blocked++; res.writeHead(503); res.end(); return; }
+    if (expired && req.url === '/index.m3u8?expired') { res.writeHead(404); res.end(); return; }
+    if (manifestUnavailable && req.url === '/index.m3u8?retry') { res.writeHead(503); res.end(); return; }
     const file = path.join(media, path.basename(req.url.split('?')[0]));
     if (!fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
+    if (file.endsWith('.ts')) segments.push(path.basename(file));
     await delay(50);
     res.writeHead(200, { 'Content-Type': file.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t' });
     fs.createReadStream(file).pipe(res);
   });
   await new Promise(resolve => origin.listen(0, '127.0.0.1', resolve));
-  receiver = await createAppServer({ port: 0, enableDlna: false, enableAirplay: false, enableTvbox: false });
+  receiver = await createAppServer({ port: 0, enableDlna: false, enableAirplay: false, enableTvbox: false, enableBilibiliCast: false });
   const base = `http://127.0.0.1:${receiver.port}`;
   const edge = ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(file => fs.existsSync(file));
   assert.ok(edge, 'Edge is required for this optional test');
@@ -74,6 +81,25 @@ async function main() {
   await evaluate('window.qaWaiting=0;window.qaMetadata=0;tvVideo.addEventListener("waiting",()=>qaWaiting++);tvVideo.addEventListener("loadedmetadata",()=>qaMetadata++)');
   const control = async data => { const response = await fetch(base + '/api/control', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }); assert.ok(response.ok); };
   const source = `http://127.0.0.1:${origin.address().port}/index.m3u8`;
+  castState.setMedia({ url: source, protocol: 'Library', mediaType: 'video', startPosition: 43, startPositionUnit: 'seconds', autoPlay: true });
+  await waitFor('tvVideo.currentTime >= 43 && tvVideo.readyState >= 3 && !tvVideo.paused');
+  assert.equal(segments[0], 'seg-021.ts', 'A resumed VOD should request the target segment first');
+  assert.ok(!segments.includes('seg-000.ts'), 'No start-of-movie download when resuming');
+  console.log('PASS: Edge resumed at 43 seconds, first segment downloaded was ' + segments[0]);
+
+  await control({ action: 'cast', url: source + '?retry' });
+  await waitFor('bufferingPill.classList.contains("show") && bufferingPill.textContent.includes("正在重试")');
+  manifestUnavailable = false;
+  await waitFor('tvVideo.currentTime > 0 && tvVideo.currentTime < 10 && tvVideo.readyState >= 3 && !tvVideo.paused');
+  console.log('PASS: Edge restarted a temporarily unavailable HLS manifest');
+
+  await control({ action: 'cast', url: source + '?expired' });
+  await waitFor('!btnRetryStream.hidden && btnRetryStream.getClientRects().length');
+  expired = false;
+  await evaluate('btnRetryStream.click()');
+  await waitFor('btnRetryStream.hidden && tvVideo.currentTime > 0 && !tvVideo.paused');
+  console.log('PASS: explicit player retry restores playback after a failed manifest');
+
   await control({ action: 'cast', url: source, title: 'Buffer verification' });
   const ahead = await waitFor('(() => {const v=tvVideo;for(let i=0;i<v.buffered.length;i++){const ahead=v.buffered.end(i)-v.currentTime;if(v.buffered.start(i)<=v.currentTime&&ahead>=55&&!v.paused)return ahead;}return false;})()');
   const before = await evaluate('({time:tvVideo.currentTime,waiting:qaWaiting,metadata:qaMetadata})');

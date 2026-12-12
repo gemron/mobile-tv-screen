@@ -13,6 +13,43 @@ const { Library } = require('../src/content/library');
 
 const ftyEncode = document => rc4(Buffer.from(JSON.stringify(document).split('').map(character => String.fromCharCode(character.charCodeAt(0) + 2)).join('')), 'fantaiying921').toString('base64');
 
+async function testSharedReads() {
+  const pending = [];
+  const library = new Library({ dataDir: sandbox, fetchResource: (url, { signal }) => new Promise(resolve => {
+    pending.push({ signal, finish: name => resolve({ text: `#EXTM3U\n#EXTINF:-1,${name}\nstream.m3u8\n`, url }) });
+  }) });
+  try {
+    assert.equal(library.summary().sites.length, 3, 'Sources survive receiver restarts');
+    const key = library.summary().lives[0].key;
+    const controller = new AbortController();
+    const first = library.channels(key, false, controller.signal);
+    const second = library.channels(key);
+    assert.equal(pending.length, 1, 'Concurrent views share one upstream read');
+    controller.abort();
+    await assert.rejects(first, { name: 'AbortError' });
+    assert.equal(pending[0].signal.aborted, false, 'A remaining viewer still needs the response');
+    pending[0].finish('Shared');
+    assert.equal((await second)[0].name, 'Shared');
+
+    const older = library.channels(key, true);
+    const newer = library.channels(key, true);
+    assert.equal(pending[1].signal.aborted, true, 'Refresh retires the previous request');
+    pending[2].finish('New');
+    assert.equal((await newer)[0].name, 'New');
+    pending[1].finish('Old');
+    await assert.rejects(older, { status: 409 });
+    assert.equal((await library.channels(key))[0].name, 'New', 'Late results cannot overwrite refreshed data');
+    assert.equal(pending.length, 3);
+
+    const previousSource = library.channels(key, true);
+    library.apply({ lives: [{ name: 'Live', url: '/another.m3u' }] }, 'http://fixture.test/');
+    assert.equal(pending[3].signal.aborted, true);
+    pending[3].finish('Previous source');
+    await assert.rejects(previousSource, { status: 409 });
+    assert.equal(library.cacheBytes, 0, 'Configuration change clears both cached and pending results');
+  } finally { await library.close(); }
+}
+
 async function run() {
   assert.equal(rc4(Buffer.from('Plaintext'), 'Key').toString('hex'), 'bbf316e8d940af0ad3', 'Published RC4 test vector');
   const extension = { siteUrl: 'http://example.test/api', type: 1, categories: ['动作片', 'Anime'] };
@@ -28,6 +65,7 @@ async function run() {
   console.log('PASS: native FTY extension decoding, image/Base64 JSONC and M3U/TXT channel formats');
 
   let originBase, config, slowStarted, releaseSlow, mediaRequests = 0, pluginRequests = 0;
+  let waiting, disconnected = false, playlistRequests = 0;
   const slowGate = new Promise(resolve => { releaseSlow = resolve; });
   const slowSeen = new Promise(resolve => { slowStarted = resolve; });
   const protectedHeaders = req => req.headers['user-agent'] === 'NativeFixture/1.0' && req.headers.referer === 'https://fixture.test/player';
@@ -40,8 +78,18 @@ async function run() {
     if (url.pathname === '/cms') {
       assert.equal(url.searchParams.get('token'), 'keep-me', 'Pre-existing source query parameters survive');
       assert.ok(protectedHeaders(req));
+      if (url.searchParams.get('wd') === 'abandon' && !waiting) {
+        waiting = res;
+        res.once('close', () => { disconnected = true; });
+        return;
+      }
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ class: [{ type_id: 'movie', type_name: '动作片' }], list: [responseVideo(url.searchParams.get('ids') || '1')], page: Number(url.searchParams.get('pg')) || 1, pagecount: 3, total: 3 })); return;
+    }
+    if (url.pathname === '/direct.m3u' || url.pathname === '/direct.txt') {
+      playlistRequests++;
+      res.end(url.pathname.endsWith('m3u') ? '#EXTM3U\n#EXTINF:-1,Channel\nstream.m3u8\n' : 'News,#genre#\nChannel,stream.m3u8\n');
+      return;
     }
     if (url.pathname === '/api4') {
       if (url.searchParams.has('play')) { slowStarted(); await slowGate; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ url: originBase + '/protected/master.m3u8', parse: 0 })); return; }
@@ -78,7 +126,17 @@ async function run() {
     assert.ok(!JSON.stringify(summary).includes('NativeFixture'), 'Source secrets and headers are not returned by summary');
     await call('/config', { url: originBase + '/bad' }, 502);
     assert.equal((await call('/config')).url, originBase + '/config', 'Invalid imports preserve the previous source');
-    assert.equal(new Library({ dataDir: sandbox }).summary().sites.length, 3, 'Sources survive receiver restarts');
+    await testSharedReads();
+    const controller = new AbortController(), route = '/list?site=native&keyword=abandon';
+    const abandoned = fetch(base + '/api/library' + route, { signal: controller.signal });
+    for (let attempt = 0; attempt < 200 && !waiting; attempt++) await delay(10);
+    assert.ok(waiting);
+    controller.abort();
+    await assert.rejects(abandoned, { name: 'AbortError' });
+    for (let attempt = 0; attempt < 200 && !disconnected; attempt++) await delay(10);
+    assert.equal(disconnected, true, 'The last viewer leaving closes the upstream list request');
+    assert.equal((await call(route)).list.length, 1, 'The abandoned request does not block a retry');
+    console.log('PASS: coalesced reads, independent cancellation, refresh isolation and upstream disconnect');
     const home = await call('/home?site=native'); assert.equal(home.classes[0].name, '动作片');
     const page = await call('/list?site=native&category=movie&page=2&keyword=demo'); assert.equal(page.page, 2);
     const detail = await call('/detail?site=native&id=1'); assert.equal(detail.lines.length, 2); assert.equal(detail.lines[0].episodes.length, 2);
@@ -106,6 +164,15 @@ async function run() {
     releaseSlow(); await stale;
     assert.equal((await (await fetch(base + '/api/status')).json()).state.protocol, 'WebCast', 'An older parser request cannot replace a newer cast');
     assert.equal(pluginRequests, 0); assert.ok(mediaRequests >= 2);
+    for (const ext of ['m3u', 'txt']) {
+      const before = playlistRequests;
+      const direct = await call('/config', { url: originBase + '/direct.' + ext });
+      const route = '/channels?source=' + direct.lives[0].key;
+      assert.equal((await call(route)).channels[0].name, 'Channel');
+      assert.equal(playlistRequests, before + 1, 'Import and first open reuse one playlist download');
+      await call(route + '&refresh=1');
+      assert.equal(playlistRequests, before + 2, 'Explicit refresh still contacts the source');
+    }
     console.log('PASS: independent native VOD import, persistence, search/category/detail, playback, HLS headers, next episode, live channels and stale-request isolation');
   } finally {
     releaseSlow(); await receiver.close(); origin.closeAllConnections(); await new Promise(resolve => origin.close(resolve));

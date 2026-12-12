@@ -2,7 +2,7 @@
 
 # MobileTV
 
-**在 Windows、macOS 和 Linux 上接收投屏、浏览影视和播放直播。**
+**在 Windows、macOS 和 Linux 上接收投屏、浏览影视、播放直播，也可以把当前视频投到电视。**
 
 电脑独立点播 / 直播 · DLNA / 影视投屏 · 基础 AirPlay · 网页遥控 · 键盘操作
 
@@ -13,7 +13,7 @@
 
 [下载安装包](https://github.com/gemron/mobile-tv-screen/releases/latest) · [使用指南](#快速开始) · [常见问题](#常见问题) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/gemron/mobile-tv-screen/issues)
 
-当前版本 **1.5.6**（2026-11-29）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.5.6)
+当前版本 **1.6.0**（2026-12-12）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.6.0)
 
 </div>
 
@@ -106,24 +106,33 @@ npm exec --yes --registry=https://registry.npmmirror.com --package=mobile-tv-scr
 
 下载器会校验完整文件的 SHA‑256。镜像刚发布尚未同步时，可以将命令的 registry 改为 `https://registry.npmjs.org`，或直接从 GitHub Releases 下载。
 
+### 投到电视、盒子或另一台 MobileTV
+
+1. 让电脑和接收设备连接同一局域网，在接收设备上开启 DLNA 接收。另一台电脑可直接打开 MobileTV。
+2. 在电脑上播放片库视频、直播，或接收手机推送的视频。点击播放器右上角或手机「遥控」页的 **投到设备**，选择目标设备。找不到设备时，检查电脑「设备设置」中的连接网络，再点 **重新搜索**。
+3. 投屏时请保持发送端电脑运行。电脑和手机均可暂停、继续、结束投屏。片库换集、直播换台会继续使用同一设备。收到新的手机推送时会切回电脑。
+4. 点击电脑上的 **切回本机** 或手机上的 **切回电脑** 可继续观看。意外断开时，电脑会暂停并保留最近的播放位置。
+
+投屏仅发送当前视频，屏幕共享和相机镜像不参与转发。视频编码、HLS 播放、进度跳转和音量控制取决于接收设备。直播和实时转封装的视频不支持远程跳转。
+
 ### 手机网页投屏
 
 用手机浏览器扫描电脑界面的二维码，打开网页遥控端：
 
 | 入口 | 用途 |
 | --- | --- |
-| 遥控 | 播放、暂停、进度、音量、显示选项 |
+| 遥控 | 播放、暂停、进度、音量、显示选项、投到设备或切回电脑 |
 | 链接 | 推送手机或网络上的可访问媒体 URL |
 | 文件 | 上传手机本地视频、音频或图片并播放 |
-| 共享 | 浏览器支持且满足安全上下文要求时，使用 WebRTC 共享屏幕或摄像头 |
+| 镜像 | 浏览器支持且满足安全上下文要求时，使用 WebRTC 共享屏幕或摄像头 |
 
 媒体链接需要指向可播放的资源；普通网页地址、需要网页登录的页面和受 DRM 保护的视频不保证可用。网络媒体仍需要正常的源站连接。
 
 ### 电脑独立看影视与直播
 
-1. 在电脑顶部选择 **影视**，粘贴自己的配置订阅 URL，点击 **保存并载入**。
+1. 在电脑顶部选择 **影视片库**，首次使用时粘贴自己的订阅地址，点击 **添加订阅**。
 2. 选择站点、分类或搜索影片，打开详情，选择线路与剧集播放。
-   开发版可勾选“全部片源”跨源搜索；豆豆片单点击后直接找源。网盘线路有验证提示时，可打开官方页面登录，再重新读取。
+   勾选 **搜索全部片源** 可跨源搜索。点击豆豆片单中的影片可直接查找片源。网盘线路有验证提示时，可打开官方页面登录，再重新读取。
 3. 播放时可选集、上下集和开启自动连播；按 **N / P** 切换下一集 / 上一集。
 4. 选择 **直播**，选择直播源、分组或搜索频道。播放中可上下台、多线路换线，**N / P** 同样适用。
 
@@ -147,7 +156,7 @@ npm exec --yes --registry=https://registry.npmmirror.com --package=mobile-tv-scr
 
 | 方式 | 支持范围 | 条件与限制 |
 | --- | --- | --- |
-| DLNA / UPnP | SSDP 发现、设备描述、AVTransport / RenderingControl 播放控制 | 发送端实现和媒体编码会影响兼容性 |
+| DLNA / UPnP | 接收投屏、搜索同一网段的播放设备、转发视频和控制播放 | 设备实现和媒体编码会影响兼容性 |
 | 影视 / TVBox HTTP | HTTP 设备发现、扫码辅助发现、接收手机已解析媒体地址与播放控制 | 依赖发送端兼容相应接口；本机设备名可能附带「影视」后缀 |
 | AirPlay | 传统 HTTP 视频、HLS、照片与基本进度控制 | **不支持**苹果屏幕镜像、RAOP 音频、FairPlay / DRM；目前主要通过协议模拟测试，尚未完成苹果真机兼容性验证 |
 | WebCast | 网页媒体链接、文件上传、网页遥控 | 需要浏览器支持媒体编码，或使用 FFmpeg 转封装 |
@@ -266,7 +275,7 @@ Electron 源码启动与同平台发行版共用上述用户目录。直接运�
 | `TVBOX_PORT` | `9978` | 影视兼容端口 |
 | `MOBILETV_DATA_DIR` | 见上文 | 配置、上传与日志数据目录 |
 | `NO_OPEN=1` | 未设置 | 源码运行时不自动打开浏览器 |
-| `DISABLE_DLNA=1` | 未设置 | 禁用 DLNA 发现与接收服务 |
+| `DISABLE_DLNA=1` | 未设置 | 关闭本机 DLNA 接收服务的自动发现，仍可主动搜索其他播放设备 |
 | `DISABLE_AIRPLAY=1` | 未设置 | 禁用基础 AirPlay 服务 |
 | `DISABLE_TVBOX=1` | 未设置 | 禁用影视兼容服务 |
 | `CAST_DIAGNOSTICS=1` | 未设置 | 输出影视请求诊断信息，排障后建议关闭 |
@@ -340,9 +349,14 @@ npm run test:installer -- --online
 npm test
 npm run test:buffering
 npm run test:library:browser
+npm run test:workspace:browser
+npm run test:mobile:browser
+npm run test:output:browser
 ```
 
-`npm test` 包含播放器路由/快捷键/故障恢复、代理断连、缓存边界、HTTP/2 复用与连接轮换、独立点播与直播、HTML 适配器、影视投屏兼容、DLNA/SSDP、AirPlay 模拟和媒体 Range 测试。`test:buffering` 与 `test:library:browser` 需要 Windows、Edge 和 FFmpeg，会创建独立无头浏览器；后者验证配置导入、分类详情、带请求头的真实 HLS 播放、自动连播与换台，默认只访问本地测试源。
+`npm test` 包含播放器路由、快捷键、故障恢复、代理断连、缓存边界、HTTP/2 复用与连接轮换、独立点播与直播、HTML 适配器、影视投屏兼容、DLNA 发现与双向控制、AirPlay 模拟和媒体 Range 测试。
+
+运行上述浏览器测试需准备 Windows、Edge 和 FFmpeg。`test:workspace:browser` 和 `test:mobile:browser` 检查电脑与手机布局及常用操作。`test:library:browser` 和 `test:buffering` 检查订阅导入、搜索、播放及断流恢复。`test:output:browser` 在本机运行两个 MobileTV 实例，使用模拟设备列表和真实浏览器验证手机推送、HLS 播放、连播、换台及切回电脑，不会向附近的电视发送指令。
 
 本地 4K 性能验收使用自己的短视频样本，并开启浏览器 GPU：
 
