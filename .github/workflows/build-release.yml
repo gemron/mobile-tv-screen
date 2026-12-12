@@ -98,18 +98,19 @@ jobs:
         run: brew list --versions ffmpeg || brew install ffmpeg
       - name: Prepare FFmpeg for the Intel Mac smoke test
         if: matrix.target == 'mac-x64'
+        timeout-minutes: 4
         shell: bash
         run: |
-          # Homebrew no longer provides Intel bottles. This tool stays on the runner.
+          # Extract only the x86_64 test binary. It is not included in the app.
           set -euo pipefail
           tools="$RUNNER_TEMP/mobiletv-media"
           mkdir -p "$tools"
           cd "$tools"
-          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+          curl --fail --silent --show-error --location --retry 2 --connect-timeout 10 --max-time 60 \
             --proto '=https' --proto-redir '=https' \
-            https://evermeet.cx/ffmpeg/ffmpeg-9.1.zip -o ffmpeg-9.1.zip
-          echo '9962f7b3c01af9ac89673c91df9ef998343a280ac0857c295e2d2a301820598a  ffmpeg-9.1.zip' | shasum -a 256 -c -
-          unzip -p ffmpeg-9.1.zip ffmpeg > ffmpeg
+            https://files.pythonhosted.org/packages/da/58/87ef68ac83f4c7690961bce288fd8e382bc5f1513860fc7f90a9c1c1c6bf/imageio_ffmpeg-0.6.0-py3-none-macosx_10_9_intel.macosx_10_9_x86_64.whl -o imageio.whl
+          echo '9d2baaf867088508d4a3458e61eeb30e945c4ad8016025545f66c4b5aaef0a61  imageio.whl' | shasum -a 256 -c -
+          unzip -p imageio.whl imageio_ffmpeg/binaries/ffmpeg-macos-x86_64-v7.1 > ffmpeg
           chmod +x ffmpeg
           ./ffmpeg -version
           echo "$tools" >> "$GITHUB_PATH"
