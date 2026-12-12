@@ -23,6 +23,9 @@ jobs:
     if: (github.event_name != 'push' || !github.event.deleted) && !inputs.posix_only
     runs-on: windows-2022
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -43,15 +46,80 @@ jobs:
           node-version: 24.14.0
           cache: npm
       - run: npm ci
-      - name: Prepare verified build tools
+      - name: Resolve the Windows FFmpeg cache key
+        id: ffmpeg_key
+        continue-on-error: true
         shell: powershell
-        run: ./scripts/prepare-build-tools.ps1
+        run: ./scripts/prepare-build-tools.ps1 -ResolveFFmpegCache
+      - name: Find a matching FFmpeg artifact
+        id: ffmpeg_cache
+        if: steps.ffmpeg_key.outputs.cache_key != ''
+        continue-on-error: true
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FFMPEG_CACHE_NAME: ${{ steps.ffmpeg_key.outputs.cache_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $cacheArtifacts = gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts?name=$env:FFMPEG_CACHE_NAME&per_page=30" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not list FFmpeg artifacts.' }
+          foreach ($artifact in $cacheArtifacts.artifacts) {
+            $source = $artifact.workflow_run
+            if ($artifact.expired -or $source.id -eq $env:GITHUB_RUN_ID -or
+                $source.head_repository_id -ne $env:GITHUB_REPOSITORY_ID -or
+                ($source.head_branch -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$' -and $source.head_branch -cne $env:DEFAULT_BRANCH)) { continue }
+            $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$($source.id)" | ConvertFrom-Json
+            if ($LASTEXITCODE -ne 0) { throw 'Could not verify the FFmpeg artifact workflow.' }
+            $taggedRelease = $run.event -eq 'push' -and $run.head_branch -match '^v[0-9]+\.[0-9]+\.[0-9]+$'
+            $defaultBranchBuild = $run.event -eq 'workflow_dispatch' -and $run.head_branch -ceq $env:DEFAULT_BRANCH
+            if ($run.path -eq '.github/workflows/build-release.yml' -and $run.conclusion -eq 'success' -and ($taggedRelease -or $defaultBranchBuild)) {
+              "run_id=$($source.id)", "artifact_id=$($artifact.id)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding UTF8
+              break
+            }
+          }
+      - name: Restore FFmpeg from an earlier Windows build
+        if: steps.ffmpeg_cache.outputs.artifact_id != ''
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          artifact-ids: ${{ steps.ffmpeg_cache.outputs.artifact_id }}
+          run-id: ${{ steps.ffmpeg_cache.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: build/media-build/ffmpeg-cache
+          merge-multiple: true
+      - name: Prepare verified build tools
+        id: build_tools
+        shell: powershell
+        env:
+          FFMPEG_CACHE_KEY: ${{ steps.ffmpeg_key.outputs.cache_key }}
+        run: |
+          if ($env:FFMPEG_CACHE_KEY) {
+            ./scripts/prepare-build-tools.ps1 -FFmpegCacheKey $env:FFMPEG_CACHE_KEY
+          } else {
+            ./scripts/prepare-build-tools.ps1
+          }
       - run: npm test
       - run: npm run build:win
       - run: npm run build:installer
       - run: npm run test:release -- --zip
       - run: npm run test:installer
       - run: npm run test:installer -- --online
+      - name: Save verified FFmpeg for subsequent releases
+        if: steps.build_tools.outputs.ffmpeg_built == 'true' && (github.ref_type == 'tag' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+        continue-on-error: true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.ffmpeg_key.outputs.cache_name }}
+          overwrite: true
+          if-no-files-found: error
+          path: |
+            ${{ steps.ffmpeg_key.outputs.media_path }}/bin
+            ${{ steps.ffmpeg_key.outputs.media_path }}/licenses
+            ${{ steps.ffmpeg_key.outputs.media_path }}/LICENSE
+            ${{ steps.ffmpeg_key.outputs.media_path }}/README.txt
+            ${{ steps.ffmpeg_key.outputs.media_path }}/runtime-files.txt
+            ${{ steps.ffmpeg_key.outputs.media_path }}/cache-manifest.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: MobileTV-release-windows-x64

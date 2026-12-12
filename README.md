@@ -13,7 +13,7 @@
 
 [下载安装包](https://github.com/gemron/mobile-tv-screen/releases/latest) · [使用指南](#快速开始) · [常见问题](#常见问题) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/gemron/mobile-tv-screen/issues)
 
-当前版本 **1.6.1**（2026-12-12）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.6.1)
+当前版本 **1.6.2**（2026-12-12）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.6.2)
 
 </div>
 
@@ -314,6 +314,8 @@ npm run start:server
 ### GitHub Actions 自动发布
 
 提交一致的 `package.json` 和 `package-lock.json` 版本号，再推送对应的 `vX.Y.Z` 标签。Windows 任务构建并测试便携包和两种安装器，macOS 和 Linux 分别在 x64 和 ARM64 运行器上构建并测试。GitHub Release 和 npm 使用同一份构建产物。npm 先发布各平台分片，最后发布 `latest` 下载入口。可在 `docs/releases/vX.Y.Z.md` 编写发布说明。手动运行工作流用于验证构建，可选择只验证 macOS 和 Linux。
+
+Windows 发布会复用同一工作流中已验证的 FFmpeg 产物。缓存键覆盖源码版本、编译脚本和 MSYS2 依赖版本。恢复后校验运行文件和许可证的 SHA-256，并确认 FFmpeg 和 FFprobe 都能启动。首次运行或校验失败时重新编译。可在默认分支手动运行发布工作流来准备缓存。
 
 首次启用 npm 自动发布时，在 `mobile-tv-screen` 的 Trusted Publisher 设置中选择 GitHub Actions。所有者填 `gemron`，仓库填 `mobile-tv-screen`，工作流文件填 `build-release.yml`，勾选允许 `npm publish`。GitHub Actions 使用 OIDC 凭证。首次发布应在授权后的两天内完成。[npm Trusted Publishing 文档](https://docs.npmjs.com/trusted-publishers/)
 
