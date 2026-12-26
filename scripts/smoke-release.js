@@ -85,6 +85,11 @@ async function main() {
   const executable = path.join(release, 'MobileTV.exe');
   const data = path.join(sandbox, 'isolated user data');
   const env = { ...process.env, MOBILETV_DATA_DIR: data, DISABLE_DLNA: '1', DISABLE_AIRPLAY: '1', DISABLE_TVBOX: '1' };
+  // Hosted Windows runners lack a usable interactive GPU surface. Test the
+  // shipped native decoder separately and exercise Chromium in Electron.
+  // Interactive desktop runs still verify the mpv window and live shaders.
+  const headless = process.env.MOBILETV_TEST_HEADLESS === '1';
+  if (headless) env.MOBILETV_MPV = '0';
   // Prove the installed development Node/FFmpeg and global modules are unnecessary.
   env.PATH = path.join(process.env.WINDIR || 'C:\\Windows', 'System32');
   delete env.NODE_PATH;
@@ -161,6 +166,24 @@ async function main() {
   assert.equal((await sample.arrayBuffer()).byteLength, 1024);
   assert.ok(fs.statSync(path.join(data, 'sample-test.mp4')).size > 10000);
   console.log('PASS: bundled FFmpeg generates the offline test video; Range playback works');
+  if (headless) {
+    assert.ok(buildInfo.mpv && buildInfo.goProxySidecar, 'Expected both Windows playback components');
+    assert.ok(fs.existsSync(path.join(release, 'app', 'desktop', 'detail.glsl')));
+    const frames = path.join(sandbox, 'decoded-frames');
+    fs.mkdirSync(frames);
+    execFileSync(path.join(release, 'tools', 'mpv', 'mpv.exe'), [
+      '--no-config', '--no-audio', '--hwdec=no', '--vo=image', '--vo-image-format=png',
+      '--frames=3', path.join(data, 'sample-test.mp4'),
+    ], { env, cwd: frames, windowsHide: true, timeout: 25000, stdio: 'pipe' });
+    const images = fs.readdirSync(frames).filter(file => file.endsWith('.png'));
+    assert.equal(images.length, 3);
+    for (const file of images) {
+      const png = fs.readFileSync(path.join(frames, file));
+      assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+      assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0);
+    }
+    console.log('PASS: packaged mpv decoded three PNG frames without a display');
+  }
   const remux = await request('/api/transcode?url=' + encodeURIComponent(base + '/api/sample-video.mp4') + '&start=4');
   const remuxed = Buffer.from(await remux.arrayBuffer());
   assert.ok(remuxed.length > 10000, 'Remux must finish without being killed by a normal GET close');

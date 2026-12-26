@@ -23,6 +23,8 @@ jobs:
     if: (github.event_name != 'push' || !github.event.deleted) && !inputs.posix_only
     runs-on: windows-2022
     timeout-minutes: 120
+    env:
+      MOBILETV_TEST_HEADLESS: '1'
     permissions:
       contents: read
       actions: read
