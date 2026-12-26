@@ -46,6 +46,10 @@ jobs:
           node-version: 24.14.0
           cache: npm
       - run: npm ci
+      - name: Verify Windows mpv and build the Go media proxy
+        shell: powershell
+        run: ./scripts/prepare-player-tools.ps1
+      - run: npm run test:desktop
       - name: Resolve the Windows FFmpeg cache key
         id: ffmpeg_key
         continue-on-error: true
@@ -99,10 +103,6 @@ jobs:
           } else {
             ./scripts/prepare-build-tools.ps1
           }
-      - name: Verify Windows mpv and build the Go media proxy
-        shell: powershell
-        run: ./scripts/prepare-player-tools.ps1
-      - run: npm run test:desktop
       - run: npm test
       - run: npm run build:win
         env:

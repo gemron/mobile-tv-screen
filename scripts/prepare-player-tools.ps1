@@ -25,7 +25,16 @@ New-Item -ItemType Directory -Force -Path $mpvRoot, $goRoot | Out-Null
 $mpv = Join-Path $mpvRoot 'mpv.exe'
 $go = Join-Path $goRoot 'bin\go.exe'
 if (-not (Test-Path -LiteralPath $mpv)) {
-    & tar.exe -xf $mpvArchive -C $mpvRoot
+    # Windows Server 2022 ships a tar.exe without LZMA support.
+    $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+    if (-not (Test-Path -LiteralPath $sevenZip)) {
+        $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
+    }
+    if ($sevenZip) {
+        & $sevenZip x -y "-o$mpvRoot" $mpvArchive
+    } else {
+        & tar.exe -xf $mpvArchive -C $mpvRoot
+    }
     if ($LASTEXITCODE -ne 0) { throw 'mpv extraction failed' }
 }
 if (-not (Test-Path -LiteralPath $go)) {

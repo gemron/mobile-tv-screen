@@ -353,7 +353,7 @@ npm 已发布的版本号不可复用。部分分片已发布时，在同一次 
 
 ### Windows 发行构建
 
-本仓库提供固定版本构建工具准备脚本，下载后验证 SHA-256。Inno Setup 以便携模式放在 `build/tools/` 中，不会添加系统安装项。
+本仓库提供固定版本构建工具准备脚本，下载后验证 SHA-256。Windows 播放器构建优先使用 7-Zip 解压 mpv，也可使用支持 LZMA 的系统 tar。Inno Setup 以便携模式放在 `build/tools/` 中，不会添加系统安装项。
 
 ```powershell
 npm ci
