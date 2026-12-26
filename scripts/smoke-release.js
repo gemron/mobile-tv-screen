@@ -9,6 +9,7 @@ const net = require('net');
 const http = require('http');
 const crypto = require('crypto');
 const { spawn, execFileSync } = require('child_process');
+const { checkMpv } = require('./check-mpv');
 const root = path.resolve(__dirname, '..');
 const latest = JSON.parse(fs.readFileSync(path.join(root, 'dist', 'latest-release.json'), 'utf8'));
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'MobileTV release check '));
@@ -169,19 +170,7 @@ async function main() {
   if (headless) {
     assert.ok(buildInfo.mpv && buildInfo.goProxySidecar, 'Expected both Windows playback components');
     assert.ok(fs.existsSync(path.join(release, 'app', 'desktop', 'detail.glsl')));
-    const frames = path.join(sandbox, 'decoded-frames');
-    fs.mkdirSync(frames);
-    execFileSync(path.join(release, 'tools', 'mpv', 'mpv.exe'), [
-      '--no-config', '--no-audio', '--hwdec=no', '--vo=image', '--vo-image-format=png',
-      '--frames=3', path.join(data, 'sample-test.mp4'),
-    ], { env, cwd: frames, windowsHide: true, timeout: 25000, stdio: 'pipe' });
-    const images = fs.readdirSync(frames).filter(file => file.endsWith('.png'));
-    assert.equal(images.length, 3);
-    for (const file of images) {
-      const png = fs.readFileSync(path.join(frames, file));
-      assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
-      assert.ok(png.readUInt32BE(16) > 0 && png.readUInt32BE(20) > 0);
-    }
+    checkMpv(path.join(release, 'tools', 'mpv', 'mpv.exe'), path.join(data, 'sample-test.mp4'), 3, sandbox);
     console.log('PASS: packaged mpv decoded three PNG frames without a display');
   }
   const remux = await request('/api/transcode?url=' + encodeURIComponent(base + '/api/sample-video.mp4') + '&start=4');

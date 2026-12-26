@@ -91,6 +91,7 @@ async function main() {
   const mpvDest = path.join(release, 'tools', 'mpv', 'mpv.exe');
   if (mpvRoot) {
     copy(path.join(mpvRoot, 'mpv.exe'), mpvDest);
+    copy(path.join(root, 'node_modules', 'electron', 'dist', 'vulkan-1.dll'), path.join(release, 'tools', 'mpv', 'vulkan-1.dll'));
     const d3d = path.join(mpvRoot, 'd3dcompiler_43.dll');
     if (fs.existsSync(d3d)) copy(d3d, path.join(release, 'tools', 'mpv', 'd3dcompiler_43.dll'));
     const mpvDoc = path.join(mpvRoot, 'doc');
@@ -190,6 +191,7 @@ async function main() {
   try { sourceCommit = run('git', ['rev-parse', 'HEAD'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); sourceDirty = Boolean(run('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { /* Source archives may not include Git metadata. */ }
   const info = { name: 'MobileTV', version: pkg.version, platform: 'win32', arch: 'x64', builtAt: new Date().toISOString(), sourceCommit, sourceDirty, node: process.version, ffmpeg: ffmpegVersion, ...(hasSidecar ? { goProxySidecar: true } : {}), ...(mpvRoot ? { mpv: path.basename(mpvRoot) } : {}), dependencies: dependencies.length, sha256: { 'runtime/node.exe': await hash(runtime), 'tools/ffmpeg.exe': await hash(ffmpeg), 'tools/ffprobe.exe': await hash(path.join(release,'tools','ffprobe.exe')), ...(hasSidecar ? { 'tools/mobiletv-media-proxy.exe': await hash(sidecarDest) } : {}), ...(mpvRoot ? { 'tools/mpv/mpv.exe': await hash(mpvDest) } : {}), 'MobileTV.exe': await hash(path.join(release, 'MobileTV.exe')) } };
   info.electron = electronVersion;
+  if (mpvRoot) info.sha256['tools/mpv/vulkan-1.dll'] = await hash(path.join(release, 'tools', 'mpv', 'vulkan-1.dll'));
   for (const file of runtimeFiles.filter(file => file.endsWith('.dll'))) {
     info.sha256['tools/' + file] = await hash(path.join(release, 'tools', file));
   }

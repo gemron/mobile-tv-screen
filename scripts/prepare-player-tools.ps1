@@ -46,6 +46,13 @@ if ((Get-FileHash -LiteralPath $mpv).Hash -ne '96339A3869BDBAEB4DDE87BD38BADA73D
     throw 'Unexpected Windows player or Go toolchain'
 }
 
+# mpv imports the Vulkan loader even for CPU decoding. Use the copy from
+# the pinned Electron distribution, independently of the system GPU driver.
+$loader = Join-Path $root 'node_modules\electron\dist\vulkan-1.dll'
+Copy-Item -LiteralPath $loader -Destination $mpvRoot -Force
+& node "$PSScriptRoot\check-mpv.js" $mpv
+if ($LASTEXITCODE -ne 0) { throw 'Windows mpv startup check failed' }
+
 $env:GOROOT = $goRoot
 $env:GOTOOLCHAIN = 'local'
 Push-Location -LiteralPath (Join-Path $root 'sidecar\media-proxy')
