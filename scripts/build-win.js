@@ -83,6 +83,7 @@ async function main() {
   } else if (fs.existsSync(sidecarSource)) copy(sidecarSource, sidecarDest);
   const hasSidecar = fs.existsSync(sidecarDest);
   const playerRoot = path.join(root, 'build', 'tools', 'mpv-x86_64-20261210');
+  const electronDist = path.dirname(require('electron'));
   const mpvRoot = fs.existsSync(path.join(playerRoot, 'mpv.exe')) ? playerRoot : null;
   if (process.env.MOBILETV_REQUIRE_NATIVE === '1' && (!mpvRoot || !hasSidecar || !fs.existsSync(go))) {
     throw new Error('Missing Windows playback tools. Run scripts/prepare-player-tools.ps1 before building.');
@@ -91,7 +92,7 @@ async function main() {
   const mpvDest = path.join(release, 'tools', 'mpv', 'mpv.exe');
   if (mpvRoot) {
     copy(path.join(mpvRoot, 'mpv.exe'), mpvDest);
-    copy(path.join(root, 'node_modules', 'electron', 'dist', 'vulkan-1.dll'), path.join(release, 'tools', 'mpv', 'vulkan-1.dll'));
+    copy(path.join(electronDist, 'vulkan-1.dll'), path.join(release, 'tools', 'mpv', 'vulkan-1.dll'));
     const d3d = path.join(mpvRoot, 'd3dcompiler_43.dll');
     if (fs.existsSync(d3d)) copy(d3d, path.join(release, 'tools', 'mpv', 'd3dcompiler_43.dll'));
     const mpvDoc = path.join(mpvRoot, 'doc');
@@ -164,7 +165,6 @@ async function main() {
   fs.mkdirSync(generated, { recursive: true });
   const icon = path.join(generated, 'MobileTV.ico');
   createIcon(icon);
-  const electronDist = path.dirname(require('electron'));
   const electronVersion = require('electron/package.json').version;
   const locales = new Set(['zh-CN.pak', 'zh-TW.pak', 'en-US.pak']);
   const localeDir = path.join(electronDist, 'locales');

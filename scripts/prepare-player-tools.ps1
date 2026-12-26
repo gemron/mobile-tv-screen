@@ -48,8 +48,6 @@ if ((Get-FileHash -LiteralPath $mpv).Hash -ne '96339A3869BDBAEB4DDE87BD38BADA73D
 
 # mpv imports the Vulkan loader even for CPU decoding. Use the copy from
 # the pinned Electron distribution, independently of the system GPU driver.
-$loader = Join-Path $root 'node_modules\electron\dist\vulkan-1.dll'
-Copy-Item -LiteralPath $loader -Destination $mpvRoot -Force
 & node "$PSScriptRoot\check-mpv.js" $mpv
 if ($LASTEXITCODE -ne 0) { throw 'Windows mpv startup check failed' }
 

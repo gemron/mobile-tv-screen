@@ -31,7 +31,10 @@ function checkMpv(binary, media, count, parent) {
 }
 
 if (require.main === module) {
-  checkMpv(path.resolve(process.argv[2]), path.resolve(__dirname, '../desktop/icon.png'), 1, os.tmpdir());
+  const binary = path.resolve(process.argv[2]);
+  const electronDist = path.dirname(require('electron'));
+  fs.copyFileSync(path.join(electronDist, 'vulkan-1.dll'), path.join(path.dirname(binary), 'vulkan-1.dll'));
+  checkMpv(binary, path.resolve(__dirname, '../desktop/icon.png'), 1, os.tmpdir());
   console.log('PASS: mpv starts and decodes with only system tools on PATH');
 }
 module.exports = { checkMpv };
