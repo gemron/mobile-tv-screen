@@ -1,3 +1,5 @@
+const { withUpstream } = require('../services/upstreamError');
+
 // Only recognize an explicit denial or verification document, not text quoted in a film page.
 function visibleText(document) {
   const value = String(document || '').slice(0, 16384);
@@ -22,6 +24,10 @@ function detectVerificationChallenge(document, { status = 0, headers = {} } = {}
   const text = visibleText(raw);
   const isErrorStatus = [403, 429, 503].includes(Number(status));
   if (/^(?:请稍候|請稍候)[.…\s]*$/.test(title) && /cloudflare/i.test(raw)) return true;
+  // This verification shell has an empty document title until its scripts run.
+  if (/<title\b[^>]*\bid=["']slg-title["']/i.test(raw) &&
+      /<div\b[^>]*\bid=["']slg-box["']/i.test(raw) &&
+      /<div\b[^>]*\bid=["']slg-image["']/i.test(raw)) return true;
   // Explicit WAF / anti-bot challenge DOM or script signatures
   if (/(?:_cf_chl_opt|cf-browser-verification|challenges\.cloudflare\.com\/turnstile|cdn-cgi\/challenge-platform|id=["']wss-captcha["']|_jsc_ch_conf|safeline-waf|captcha-verify)/i.test(raw)) {
     if (isErrorStatus || text.length < 1500) return true;
@@ -50,4 +56,21 @@ function assertSourceAccess(document, { status = 0, headers = {}, url = '' } = {
   }
 }
 
-module.exports = { assertRegionAccess, detectVerificationChallenge, assertSourceAccess };
+function assertSourceResponse(text, { status, headers, url, webpage = false }) {
+  try {
+    assertSourceAccess(text, { status, headers, url });
+  } catch (error) {
+    throw withUpstream(error, url, status, text);
+  }
+  if (status >= 200 && status < 300) return;
+  const error = new Error((webpage ? '远端网页' : '远端接口') + '返回 HTTP ' + status);
+  if (webpage) {
+    error.upstreamStatus = status;
+    error.code = 'SOURCE_HTTP_FAILED';
+  } else if (status === 400 && /^https:/.test(url) && /plain HTTP request was sent to HTTPS port/i.test(text)) {
+    error.code = 'UPSTREAM_PROTOCOL_ERROR';
+  }
+  throw withUpstream(error, url, status, text);
+}
+
+module.exports = { assertRegionAccess, detectVerificationChallenge, assertSourceAccess, assertSourceResponse };

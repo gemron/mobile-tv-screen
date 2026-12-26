@@ -70,6 +70,33 @@ async function main() {
     copy(path.join(path.dirname(ffmpegPath), file), path.join(release, 'tools', file));
   }
   const ffmpegVersion = run(ffmpeg, ['-version']).split(/\r?\n/)[0];
+  const sidecarSource = path.join(root, 'build', 'tools', 'mobiletv-media-proxy.exe');
+  const sidecarDest = path.join(release, 'tools', 'mobiletv-media-proxy.exe');
+  const goRoot = path.join(root, 'build', 'tools', 'go-1.27.5');
+  const go = path.join(goRoot, 'bin', 'go.exe');
+  if (fs.existsSync(go)) {
+    // Keep the window helper and the desktop display-color protocol in sync.
+    run(go, ['build', '-trimpath', '-ldflags=-s -w', '-o', sidecarDest, '.'], {
+      cwd: path.join(root, 'sidecar', 'media-proxy'),
+      env: { ...process.env, GOROOT: goRoot, GOOS: 'windows', GOARCH: 'amd64' },
+    });
+  } else if (fs.existsSync(sidecarSource)) copy(sidecarSource, sidecarDest);
+  const hasSidecar = fs.existsSync(sidecarDest);
+  const playerRoot = path.join(root, 'build', 'tools', 'mpv-x86_64-20261210');
+  const mpvRoot = fs.existsSync(path.join(playerRoot, 'mpv.exe')) ? playerRoot : null;
+  if (process.env.MOBILETV_REQUIRE_NATIVE === '1' && (!mpvRoot || !hasSidecar || !fs.existsSync(go))) {
+    throw new Error('Missing Windows playback tools. Run scripts/prepare-player-tools.ps1 before building.');
+  }
+  if (hasSidecar && fs.existsSync(go)) copy(path.join(goRoot, 'LICENSE'), path.join(release, 'licenses', 'Go-LICENSE.txt'));
+  const mpvDest = path.join(release, 'tools', 'mpv', 'mpv.exe');
+  if (mpvRoot) {
+    copy(path.join(mpvRoot, 'mpv.exe'), mpvDest);
+    const d3d = path.join(mpvRoot, 'd3dcompiler_43.dll');
+    if (fs.existsSync(d3d)) copy(d3d, path.join(release, 'tools', 'mpv', 'd3dcompiler_43.dll'));
+    const mpvDoc = path.join(mpvRoot, 'doc');
+    if (fs.existsSync(mpvDoc)) copy(mpvDoc, path.join(release, 'licenses', 'mpv'));
+    copy(path.join(root, 'packaging', 'mpv'), path.join(release, 'licenses', 'mpv'));
+  }
   if (fs.existsSync(runtimeManifest)) copy(path.join(ffmpegRoot, 'licenses'), path.join(release, 'licenses', 'FFmpeg-components'));
   for (const [source, target] of [['LICENSE', 'FFmpeg-LICENSE.txt'], ['README.txt', 'FFmpeg-README.txt']]) {
     const file = path.join(ffmpegRoot, source);
@@ -91,6 +118,9 @@ async function main() {
     `Node.js ${process.version}: https://github.com/nodejs/node/tree/${process.version}`,
     'License: licenses/Node-LICENSE.txt', '', ffmpegVersion,
     'License and corresponding source: licenses/FFmpeg-LICENSE.txt and licenses/FFmpeg-README.txt',
+    ...(mpvRoot ? ['mpv: https://github.com/mpv-player/mpv/tree/afd386480c',
+      'Windows build: https://github.com/shinchiro/mpv-winbuild-cmake/releases/tag/20261210'] : []),
+    ...(hasSidecar ? ['Go runtime: https://go.dev/LICENSE'] : []),
     'Bundled JavaScript dependency licenses are included in app/node_modules.', '',
     ...dependencies.map(item => `${item.name}@${item.version} - ${item.license}`), '',
   ].join('\r\n'));
@@ -158,7 +188,7 @@ async function main() {
     'version-string': { ProductName: 'MobileTV', FileDescription: 'MobileTV', CompanyName: pkg.author, OriginalFilename: 'MobileTV.exe' } });
   let sourceCommit = null, sourceDirty = null;
   try { sourceCommit = run('git', ['rev-parse', 'HEAD'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).trim(); sourceDirty = Boolean(run('git', ['status', '--porcelain', '--untracked-files=normal'], { cwd: root, stdio: ['ignore', 'pipe', 'ignore'] }).trim()); } catch { /* Source archives may not include Git metadata. */ }
-  const info = { name: 'MobileTV', version: pkg.version, platform: 'win32', arch: 'x64', builtAt: new Date().toISOString(), sourceCommit, sourceDirty, node: process.version, ffmpeg: ffmpegVersion, dependencies: dependencies.length, sha256: { 'runtime/node.exe': await hash(runtime), 'tools/ffmpeg.exe': await hash(ffmpeg), 'tools/ffprobe.exe': await hash(path.join(release,'tools','ffprobe.exe')), 'MobileTV.exe': await hash(path.join(release, 'MobileTV.exe')) } };
+  const info = { name: 'MobileTV', version: pkg.version, platform: 'win32', arch: 'x64', builtAt: new Date().toISOString(), sourceCommit, sourceDirty, node: process.version, ffmpeg: ffmpegVersion, ...(hasSidecar ? { goProxySidecar: true } : {}), ...(mpvRoot ? { mpv: path.basename(mpvRoot) } : {}), dependencies: dependencies.length, sha256: { 'runtime/node.exe': await hash(runtime), 'tools/ffmpeg.exe': await hash(ffmpeg), 'tools/ffprobe.exe': await hash(path.join(release,'tools','ffprobe.exe')), ...(hasSidecar ? { 'tools/mobiletv-media-proxy.exe': await hash(sidecarDest) } : {}), ...(mpvRoot ? { 'tools/mpv/mpv.exe': await hash(mpvDest) } : {}), 'MobileTV.exe': await hash(path.join(release, 'MobileTV.exe')) } };
   info.electron = electronVersion;
   for (const file of runtimeFiles.filter(file => file.endsWith('.dll'))) {
     info.sha256['tools/' + file] = await hash(path.join(release, 'tools', file));

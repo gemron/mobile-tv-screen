@@ -1,6 +1,7 @@
 const assert=require('assert/strict');
 const fs=require('fs');const os=require('os');const path=require('path');const http=require('http');
 const {SourceBrowser}=require('../src/content/browser');
+const { traceRedirects, sourceError } = require('../src/services/upstreamError');
 async function launcherExitRegression(){
   const {EventEmitter}=require('events'),{createRequire}=require('module'),vm=require('vm');
   const source=path.resolve('src/content/browser.js'),load=createRequire(source),module={exports:{}};
@@ -17,6 +18,8 @@ async function run(){
   let protectedRequests=0;
   let verifiedFixture=false,searchRequests=0;
   const sandbox=fs.mkdtempSync(path.join(os.tmpdir(),'MobileTV source browser \u4e2d\u6587 '));
+  const xml = '<?xml version="1.0" encoding="UTF-8"?><rss><video><![CDATA[节目 A & B <1>]]></video></rss>';
+  const stalled = new AbortController();
   const nestedPage=`<!doctype html><meta charset="utf-8"><div id="files"></div><script>
     const show=(name,next)=>{const e=document.createElement('div');e.className='file-click-wrap';e.title=name;e.textContent=name;e.ondblclick=next;document.getElementById('files').replaceChildren(e)};
     show('Season 1',()=>show('Disc',()=>show('Movie.mp4',()=>fetch('/selected.m3u8'))));
@@ -24,6 +27,25 @@ async function run(){
   </script>`;
   const server=http.createServer((req,res)=>{
     res.setHeader('Content-Type','text/html; charset=utf-8');
+    if(req.url==='/feed.xml'){res.setHeader('Content-Type','application/xml; charset=utf-8');return res.end(xml);}
+    if(req.url==='/stalled'){stalled.abort();return;}
+    if(req.url==='/redirect'){return res.writeHead(302,{Location:'/feed.xml'}).end();}
+    if(req.url==='/redirect-denied') return res.writeHead(302, { Location: 'http://localhost:' + server.address().port + '/missing-catalog' }).end();
+    if(req.url==='/missing-catalog'){return res.writeHead(404).end('<div class="items">Missing</div>');}
+    if(req.url==='/catalog'){
+      return res.end('<h1>节目</h1><script>fetch("/unrelated.json");fetch("/items.json",{method:"POST"});fetch("/items.json");</script>');
+    }
+    if(req.url.endsWith('.json')){
+      res.setHeader('Content-Type','application/json');
+      return res.end(JSON.stringify({name:req.method+' '+req.url}));
+    }
+    if(req.url==='/html'){return res.end('<div class="items">列表</div><img src="/slow.png">');}
+    if(req.url==='/slow.png'){return req.once('close',()=>res.end());}
+    if(req.url==='/switch-line'){return res.end('<script>fetch("/first.m3u8");fetch("/background.m3u8")</script>');}
+    if(req.url==='/large-page'){
+      return res.end('<body><script>const node=document.createElement("script");node.type="application/json";' +
+        'node.textContent="x".repeat(10*1024*1024);document.body.append(node);fetch("/selected.m3u8")</script></body>');
+    }
     if(req.url.startsWith('/vodsearch/')){
       searchRequests++;
       res.end(verifiedFixture?'<div class="module-search-item"><a title="Verified film" href="/detail/1">Verified film</a></div>':'<title>请稍候…</title><p>Cloudflare</p>');return;
@@ -53,9 +75,50 @@ async function run(){
     const result=await browser.run('http://127.0.0.1:'+server.address().port,{timeout:15000});
     assert.match(result.text,/Source browser regression/);assert.match(result.text,/ready/);
     await assert.rejects(browser.run('http://127.0.0.1:'+server.address().port+'/geographic',{timeout:10000}),error=>error.code==='SOURCE_REGION_BLOCKED'&&error.status===403&&!error.verifyUrl);
-    if(process.argv.includes('--headless-only')){console.log('PASS: real headless source browser distinguishes a geographic denial from a login challenge');return;}
-    assert.ok(fs.existsSync(path.join(browser.profile,'Default')),'Isolated profile was created successfully');
     const base='http://127.0.0.1:'+server.address().port;
+    assert.equal((await browser.run(base+'/feed.xml',{rawDocument:true})).text,xml);
+    await assert.rejects(browser.run(base+'/redirect',{rawDocument:true}),/跳转/);
+    const htmlReady = html => html.includes('class="items"');
+    await assert.rejects(browser.run(base+'/missing-catalog',{htmlReady}), error=>error.upstreamStatus===404);
+    await assert.rejects(traceRedirects(() => browser.run(base + '/redirect-denied', { htmlReady })), error => {
+      const result = sourceError(error);
+      assert.equal(result.domain, 'localhost');
+      assert.deepEqual(result.redirects, [{ from: '127.0.0.1', to: 'localhost', status: 302 }]);
+      return error.upstreamStatus === 404;
+    });
+    assert.match((await browser.run(base+'/html',{htmlReady,timeout:4500})).text,/列表/);
+    const seen=[];
+    await browser.run(base+'/catalog',{
+      timeout:6500,
+      catalogResponse:{
+        matches:url=>url.pathname==='/items.json',
+        receive:(_,data)=>seen.push(data.name),
+      },
+      pageReady:()=>seen.length>0,
+    });
+    assert.deepEqual(seen,['GET /items.json'],'Only opted-in catalogue GET responses can reach the adapter');
+    const checked=[];
+    const switched=await browser.run(base+'/switch-line',{
+      media:true,timeout:10000,
+      acceptMedia:(_,candidate)=>!candidate.url.includes('background'),
+      async confirmMedia(result,_,evaluate) {
+        checked.push(result.url);
+        if (checked.length>1) return true;
+        await evaluate('fetch("/second.m3u8").then(r=>r.text())');
+        return false;
+      },
+    });
+    assert.deepEqual(checked,[base+'/first.m3u8',base+'/second.m3u8']);
+    assert.equal(switched.url,base+'/second.m3u8');
+    await assert.rejects(browser.run(base+'/large-page',{timeout:5000}),/4 MiB/);
+    const largeMedia = await browser.run(base+'/large-page',{media:true,timeout:8000});
+    assert.equal(largeMedia.url,base+'/selected.m3u8','A large page must not close the shared browser connection');
+    const switchedAt = Date.now();
+    await assert.rejects(browser.run(base+'/stalled',{signal:stalled.signal}),{name:'AbortError'});
+    assert.equal((await browser.run(base+'/feed.xml',{rawDocument:true})).text,xml);
+    assert.ok(Date.now()-switchedAt<6500,'Cancelling an unresponsive page must not block the next source until the command timeout');
+    if(process.argv.includes('--headless-only')){console.log('PASS: source browser checks document status, raw XML, public catalogue GETs, line selection and geographic denials');return;}
+    assert.ok(fs.existsSync(path.join(browser.profile,'Default')),'Isolated profile was created successfully');
     const protectedPage=await browser.run(base+'/protected',{headers:{'x-requested-with':'FixtureLogin',cookie:'session=fixture'}});assert.match(protectedPage.text,/ready/);assert.equal(protectedRequests,1,'Browser parser receives configured same-origin request headers');
     await assert.rejects(browser.run(base+'/missing-file',{media:true,selectText:'Movie.mp4',timeout:4000}),error=>error.status===428,'Background media must not be returned before the requested file is selected');
     const chosen=await browser.run(base+'/files',{media:true,selectText:'Movie.mp4',timeout:8000});assert.equal(chosen.url,base+'/selected.m3u8','Only media requested after file selection is returned');

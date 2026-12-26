@@ -1,0 +1,87 @@
+[
+  {
+    "key": "changqing", "name": "长青", "slug": "ChangQing", "version": "1.3.0",
+    "sha256": "6a942987c1e111a113376fbf8ff9fb677c487058f16ce792779c72f69c4ed6de", "blob": "559123ad822201b2e7c21fc3176a1176785280c2",
+    "platforms": {"wy":["flac","320k","128k"],"tx":["flac","320k","128k"],"kg":["flac","320k","128k"],"kw":["flac","320k","128k"],"mg":["flac","320k","128k"]}
+  },
+  {
+    "key": "feichangdao", "name": "非常刀", "slug": "FeiChangDao", "version": "v5",
+    "sha256": "49486cab064e64d5ad63723e670c44ee55eadadcc790ccf493351fbde64284d7", "blob": "c1724ef140e03bdca336bb92c397c4d0a5a26199",
+    "platforms": {"wy":["flac24bit","flac","320k","128k"],"tx":["flac24bit","flac","320k","128k"],"kg":["flac24bit","flac","320k","128k"],"kw":["flac","320k","128k"],"mg":["flac","320k","128k"],"qs":["128k"]}
+  },
+  {
+    "key": "fish", "name": "Fish", "slug": "Fish", "version": "1.9.0",
+    "sha256": "a711e152c4f28c32fd46b38839a70f476e0b669905773a90e2ce63246136af47", "blob": "1a0bfa2edb6ec5fcee1677e86830cdc53f0c472e",
+    "platforms": {"wy":["flac","320k","128k"],"tx":["flac24bit","flac","320k","128k"],"kg":["flac","320k","128k"],"kw":["flac24bit","flac","320k","128k"],"mg":["flac","320k","128k"]}
+  },
+  {
+    "key": "flower", "name": "野花", "slug": "Flower", "version": "1",
+    "sha256": "15c166987edde41cf5917b3160c0ab253ff17e5e6bc6765c9eaa11a822c4aa97", "blob": "4be6e47f3e1365d9b817129f6ae1355ea7676721",
+    "platforms": {"wy":["128k"],"tx":["128k"],"kg":["128k"],"kw":["128k"],"mg":["128k"]}
+  },
+  {
+    "key": "grass", "name": "野草", "slug": "Grass", "version": "1",
+    "sha256": "d694275f382427d3fef809fc77338ef014dc330af710cca6b3233ece8740510f", "blob": "97b765159eaacd082daaff65136950a3d5b5de21",
+    "platforms": {"kw":["128k"]}
+  },
+  {
+    "key": "helloworld", "name": "Hello World", "slug": "HelloWorld", "version": "260925",
+    "sha256": "12d7a289647b4f4ff8b94d4b27d06a55b7ca9b9be6ac89c602cac2052eced723", "blob": "9072550b4b65d8a5135201a86c404e7873719202",
+    "platforms": {"wy":["flac24bit","flac","320k","128k"],"tx":["flac24bit","flac","320k","128k"],"kg":["flac","320k","128k"],"kw":["flac24bit","flac","320k","128k"],"mg":["flac","320k","128k"]}
+  },
+  {
+    "key": "huanyin", "name": "幻音", "slug": "HuanYin", "version": "v3",
+    "sha256": "4a81129240ecae3ebf6b42f28c73e2d37bbcb6fccac9a73a401d90cdd36bee5f", "blob": "e4970d8cdb6445cf307308e37b42a06d8373e332",
+    "platforms": {"wy":["flac24bit","flac","320k","128k"],"tx":["flac24bit","flac","320k","128k"],"kw":["flac24bit","flac","320k","128k"],"mg":["320k","128k"]}
+  },
+  {
+    "key": "huibq", "name": "Huibq", "slug": "Huibq", "version": "v1.2.0",
+    "sha256": "a9adeb456690b523008038224091cee31977606302d79082eb06adb3c75c9146", "blob": "f2028068db448a9e0b738106112eb300bcefbcc2",
+    "platforms": {"wy":["320k","128k"],"tx":["320k","128k"],"kg":["320k","128k"],"kw":["320k","128k"],"mg":["320k","128k"]}
+  },
+  {
+    "key": "hyw", "name": "HYW 音乐", "slug": "HYW", "version": "v1.2.0",
+    "sha256": "0f48bdab4205e4423397f970b926565085a5af4f3b8a8a19f4cdc0e755647cd5", "blob": "023e0bcf40edebb33613d557c399abe5430eb1bc",
+    "platforms": {"wy":["flac24bit","flac","320k","128k"],"tx":["flac24bit","flac","320k","128k"],"kg":["flac24bit","flac","320k","128k"],"kw":["flac24bit","flac","320k","128k"],"mg":["320k","128k"],"qs":["320k","128k"]}
+  },
+  {
+    "key": "jiexiang", "name": "杰翔", "slug": "JieXiang", "version": "2.3.0",
+    "sha256": "a4f25710ea8c993e20626df2345fb933607eb4b91b794bd323f954e7085b94df", "blob": "389b95d0359ccd1f1c3edace490ccb32fa9f4f20",
+    "platforms": {"wy":["flac","320k","128k"],"tx":["flac","320k","128k"],"kg":["flac","320k","128k"],"kw":["flac24bit","flac","320k","128k"],"mg":["flac","320k","128k"]}
+  },
+  {
+    "key": "juhe", "name": "聚合 API", "slug": "JuheApi", "version": "3",
+    "sha256": "f7a661f01af7ea23035d5fac3b89d7c756372fc8a64bbfd649918f8a101cbf33", "blob": "da25829e493dd37554aecc9e59b2272eb75874b8",
+    "platforms": null
+  },
+  {
+    "key": "qdy", "name": "全豆要", "slug": "QDY", "version": "9.3",
+    "sha256": "213f73232562b528826dd97601e74212b517014e06fd614b28d8d8aa0dda400c", "blob": "d861aa245dfe83a64ec55f3a51351f844335de4e",
+    "platforms": {"wy":["flac","320k","128k"],"tx":["flac","320k","128k"],"kg":["flac","320k","128k"],"kw":["flac","320k","128k"],"mg":["flac","320k","128k"]}
+  },
+  {
+    "key": "qingliang", "name": "轻量", "slug": "QingLiang", "version": "2.1.0",
+    "sha256": "f5d589c4ebe583800b25fe12e35dfd4f807f1758bfbea83054df4b9a4f95aa29", "blob": "137716abd28c6ec3449ee661e686816f30545370",
+    "platforms": {"wy":["flac","320k","128k"],"tx":["128k"],"kg":["flac","320k","128k"],"kw":["flac","320k","128k"]}
+  },
+  {
+    "key": "suyin", "name": "溯音", "slug": "SuYin", "version": "v1",
+    "sha256": "d10c9c28823b5c2ce4e3fef3b25b8ff16d2d165bd0883e2b866900ef7c0dc0ee", "blob": "e6b7f1f46c7e9934743b9286eb979405f123ec67",
+    "platforms": {"wy":["flac","320k","128k"],"tx":["flac","320k","128k"],"kw":["flac","320k","128k"],"mg":["320k","128k"]}
+  },
+  {
+    "key": "xinghai", "name": "星海", "slug": "XingHai", "version": "v3.2.23",
+    "sha256": "32354bd9c539e15c96cf3c3bbeff862ea446b17097eb40730ed0a14b3f400cee", "blob": "e42d29f4580d8111f98736f31ef5af83fd8f22cb",
+    "platforms": {"wy":["flac","320k","128k"],"tx":["flac","320k","128k"],"kg":["flac","320k","128k"],"kw":["flac","320k","128k"],"mg":["flac","320k","128k"],"qs":["flac","320k","128k"]}
+  },
+  {
+    "key": "xinglan", "name": "星澜", "slug": "XingLan", "version": "v4.0.2",
+    "sha256": "d186346cec8f813dc447bebcc4d5a29a5ad41f62c90102edb196d67cc870eaf2", "blob": "f12581f4d2b05b6585480fd3436595836f91040a",
+    "platforms": {"wy":["flac","320k","128k"],"tx":["flac24bit","flac","320k","128k"],"kg":["flac","320k","128k"],"kw":["flac24bit","flac","320k","128k"],"mg":["flac24bit","flac","320k","128k"],"qs":["flac","320k","128k"]}
+  },
+  {
+    "key": "yuningxi", "name": "玉宁熙", "slug": "YuNingXi", "version": "v1.2.5",
+    "sha256": "5dd4752c16c17f7bab45dccf87dcd3f3c2a6e251e62bad68bde9554bfd275f79", "blob": "9533139cd3a2f80b3a6d997982b8b69ad3572613",
+    "platforms": {"wy":["flac24bit","flac","320k","128k"],"tx":["flac24bit","flac","320k","128k"],"kg":["flac24bit","flac","320k","128k"],"kw":["flac24bit","flac","320k","128k"],"mg":["flac24bit","flac","320k","128k"]}
+  }
+]

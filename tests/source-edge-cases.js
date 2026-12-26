@@ -3,6 +3,20 @@ const { checkHls, checkFlv, huyaUrl } = require('../src/content/adapters/platfor
 const websites = require('../src/content/adapters/websites');
 const extras = require('../src/content/adapters/extras');
 const { resource } = require('../src/content/http');
+const { assertSourceAccess } = require('../src/content/source-access');
+const { browserCandidates } = require('../src/content/browser');
+const winBrowsers = browserCandidates('win32', { MOBILETV_BROWSER_PATH: 'D:\\Tools\\browser.exe', LOCALAPPDATA: 'D:\\个人目录' });
+assert.equal(winBrowsers[0], 'D:\\Tools\\browser.exe');
+assert.ok(winBrowsers.includes('C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe'));
+assert.ok(winBrowsers.includes('D:\\个人目录\\Google\\Chrome\\Application\\chrome.exe'));
+assert.ok(!browserCandidates('win32', { LOCALAPPDATA: 'relative' }).some(file => file.startsWith('relative')));
+const macBrowsers = browserCandidates('darwin', { HOME: '/Users/Test' });
+assert.ok(macBrowsers.includes('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'));
+assert.ok(macBrowsers.includes('/Users/Test/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'));
+assert.ok(browserCandidates('linux', {}).includes('/usr/bin/chromium'));
+assert.throws(() => assertSourceAccess('<title id="slg-title"></title><div id="slg-box"><div id="slg-image"></div></div>',
+  { status: 200, url: 'https://site.test/' }), error => error.status === 428 && error.verifyUrl === 'https://site.test/');
+assert.doesNotThrow(() => assertSourceAccess('<title>作品</title><div id="slg-image">电影封面</div>'));
 const playerHtml = '<script>const ad=artplayerPluginAds({url:"https://ads.test/advert.mp4"});const media="https://cdn.test/opaque?signature=fixture";var art=new Artplayer({container:"#player",poster:"https://ads.test/poster.png",plugins:[ad]});art.type="mp4";art.url=media;</script>';
 assert.deepEqual(websites.artplayerMedia(playerHtml), {url:'https://cdn.test/opaque?signature=fixture',type:'mp4'});
 assert.equal(websites.artplayerMedia('<script>const art=new Artplayer({url:runUntrustedCode()});</script>'),null);
@@ -26,6 +40,8 @@ assert.equal(websites.artplayerMedia('<script>const ad=new Artplayer({container:
     if (req.url === '/static/js/playerconfig.js') { res.setHeader('content-type', 'application/javascript'); res.end(`MacPlayerConfig.player_list={"co":{"parse":"${base}/frame?url="}};`); return; }
     if (req.url === '/frame?url=co_fixture_123') { res.setHeader('content-type', 'text/html'); res.end(`<video src="${base}/good.m3u8"></video>`); return; }
     if(req.url==='/missing.m3u8'){res.writeHead(404).end('Gone');return;}
+    if (req.url.startsWith('/master-')) return res.end('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=600000\n/' + req.url.slice(8) + '\n');
+    if (req.url === '/false.m3u8') return res.end('#EXTM3U\n#EXTINF:2,\n/wrong.flv\n');
     if (req.url === '/play') { res.setHeader('content-type', 'text/html'); res.end('<iframe src="/frame?url=' + encodeURIComponent(base.replace('127.0.0.1', 'localhost') + '/good.m3u8') + '"></iframe>'); return; }
     if (req.url === '/art-player') { res.setHeader('content-type','text/html'); res.end(playerHtml);return; }
     if (req.url.endsWith('.m3u8')) { res.setHeader('content-type', 'application/vnd.apple.mpegurl'); res.end('#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n' + (req.url === '/bad.m3u8' ? '/denied' : req.url === '/empty.m3u8' ? '/empty' : '/segment.ts') + '\n'); return; }
@@ -66,6 +82,9 @@ assert.equal(websites.artplayerMedia('<script>const ad=new Artplayer({container:
       assert.equal(await sb2.sessionFor('https://verify.example/'), null, 'clearSession removes persisted session');
     } finally { fs.rmSync(sessionDir, { recursive: true, force: true }); }
     assert.equal(await checkHls(base + '/good.m3u8', headers), base + '/good.m3u8');
+    assert.equal(await checkHls(base + '/master-good.m3u8', headers), base + '/master-good.m3u8');
+    await assert.rejects(checkHls(base + '/master-bad.m3u8', headers), /403/);
+    await assert.rejects(checkHls(base + '/false.m3u8', headers), /网页/);
     const sports={plugin:'Kanqiu',api:base,headers};
     await assert.rejects(extras.resolve(sports,{id:base+'/frame?url='+encodeURIComponent(base+'/missing.m3u8')}),/此直播线路暂不可用.*404.*其他线路/);
     const live=await extras.resolve(sports,{id:base+'/frame?url='+encodeURIComponent(base+'/good.m3u8')});assert.equal(live.isLive,true);assert.equal(live.url,base+'/good.m3u8');

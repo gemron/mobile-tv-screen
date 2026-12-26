@@ -31,6 +31,18 @@ async function call(site, path, params, signal) {
 function video(item) {
   return { vod_id: String(item.vod_id || item.vodId || item.id), vod_name: item.vod_name || item.vodName || item.name, vod_pic: item.vod_pic || item.vodPic || item.vod_pic_thumb, vod_remarks: item.vod_remarks || item.vodRemarks || item.vodVersion, vod_year: item.vod_year || item.vodYear, vod_area: item.vod_area || item.vodArea, vod_actor: item.vod_actor || item.vodActor, vod_director: item.vod_director || item.vodDirector, vod_content: item.vod_content || item.vodContent || item.vodBlurb };
 }
+const directMedia = url => /\.(?:mp4|m3u8|flv)(?:[?#]|$)/i.test(url);
+function appLine(group, index) {
+  const headers = cleanHeaders({ ...(group.ua ? { 'user-agent': group.ua } : {}), ...(group.referer ? { referer: group.referer } : {}) });
+  const parsers = Array.isArray(group.parse_urls) ? group.parse_urls : group.parse_urls ? [group.parse_urls] : [];
+  const values = group.urls || group.list || [];
+  const items = (Array.isArray(values) ? values : []).filter(item => item?.url != null && String(item.url).trim());
+  const episodes = items.map((item, i) => ({
+    name: item.name || `第 ${i + 1} 集`,
+    id: 'app-play:' + Buffer.from(JSON.stringify({ url: String(item.url).trim(), parsers, headers })).toString('base64url'),
+  }));
+  return { name: group.name || group.player_info?.show || `线路 ${index + 1}`, episodes, direct: directMedia(String(items[0]?.url).trim()) };
+}
 async function list(site, { id='', page=1, keyword='', filters={} }={}, signal) {
   let data, classes=[];
   if (site.adapter==='apptt') {
@@ -56,7 +68,11 @@ async function detail(site,id,signal) {
     result.lines=String(data.vod_play_url).split('$$$').map((line,index)=>({name:flags[index] || `线路 ${index+1}`,episodes:line.split('#').filter(Boolean).map((entry,index)=>{const split=entry.indexOf('$');return {name:split>=0?entry.slice(0,split):`第 ${index+1} 集`,id:split>=0?entry.slice(split+1):entry};})}));
   } else {
     const groups=data.vod_play_list || data.vod_url_with_player || data.play_list || [];
-    result.lines=(Array.isArray(groups)?groups:Object.values(groups)).map((group,index)=>({name:group.name || group.player_info?.show || `线路 ${index+1}`,episodes:(group.urls || group.list || []).map((e,index)=>({name:e.name || `第 ${index+1} 集`,id:'app-play:' + Buffer.from(JSON.stringify({ url:e.url, parsers:group.parse_urls || [], headers:cleanHeaders({...(group.ua?{'user-agent':group.ua}:{}),...(group.referer?{referer:group.referer}:{})}) })).toString('base64url')}))}));
+    // The first group can be a relay with a valid manifest but expired segments.
+    // Keep all lines selectable and prefer direct media without probing every episode.
+    result.lines = (Array.isArray(groups) ? groups : Object.values(groups)).map(appLine)
+      .filter(line => line.episodes.length).sort((a, b) => Number(b.direct) - Number(a.direct))
+      .map(({ name, episodes }) => ({ name, episodes }));
   }
   if(!result.lines.some(l=>l.episodes.length)) throw new Error('站点未返回剧集列表');
   return result;
@@ -65,14 +81,14 @@ async function resolve(site,episode,signal) {
   if(site.adapter==='apptt') {
     const data=episode.id.startsWith('app-play:') ? JSON.parse(Buffer.from(episode.id.slice(9),'base64url').toString()) : {url:episode.id};
     const headers={...site.headers,...data.headers};
-    if (/\.(mp4|m3u8|flv)(?:[?#]|$)/i.test(data.url)) return {url:data.url,parse:0,header:headers};
+    if (directMedia(data.url)) return {url:data.url,parse:0,header:headers};
     let last;
     for (const parser of (data.parsers || []).slice(0,5)) {
       try {
         const parsed=json((await resource(webUrl(parser + encodeURIComponent(data.url)),{headers:site.headers,signal})).text);
         const url=parsed.data?.url || parsed.url;
         if(url) return {url,parse:0,type:/\.(mp4|flv)(?:[?#]|$)/i.test(url)?'':'hls',header:{...headers,...cleanHeaders(parsed.header || parsed.headers)}};
-      } catch(error) {last=error;}
+      } catch(error) {signal?.throwIfAborted();last=error;}
     }
     if(last) throw last;
     return {url:data.url,parse:1,header:headers};

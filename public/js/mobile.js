@@ -29,13 +29,14 @@
     if (changed || snap.output?.seekable === false) seeking = false;
     if (changed || snap.output?.volumeControl === false) adjustingVolume = false;
     state = snap;
+    window.MobileTVMusic?.update(snap);
     window.MobileTVOutput?.update(snap, updateUi);
     const idle = !snap.status || snap.status === 'IDLE' || snap.status === 'STOPPED';
     const isImage = snap.mediaType === 'image';
     const isMirror = snap.mediaType === 'mirror';
     if (!$('btnStopMirror').hidden && (idle || !isMirror)) stopMirror(false);
     const playing = snap.status === 'PLAYING';
-    const protocol = { Library: '影视片库', Live: '直播', BilibiliCast: 'B站投屏', WebCast: '网页投屏', WebRTC: '镜像' };
+    const protocol = { Music: '音乐', Library: '影视片库', Live: '直播', BilibiliCast: 'B站投屏', WebCast: '网页投屏', WebRTC: '镜像' };
     $('nowTitle').textContent = idle ? '等待投屏' : snap.metadata?.title || '投屏播放中';
     $('nowCaption').textContent = idle ? '手机遥控' : isMirror ? '正在共享' : isImage ? '正在展示' :
       snap.output?.status === 'connecting' ? '正在连接' : snap.output?.status === 'returning' ? '正在切回电脑' :
@@ -145,6 +146,7 @@
         return;
       }
 
+      window.MobileTVMusic?.message(msg);
       if (msg.type === 'init') {
         if (msg.data?.identity?.deviceName) $('tvName').textContent = msg.data.identity.deviceName;
         connectionStatus(true, msg.data?.state?.protocols?.websocket?.tvClients);
@@ -181,6 +183,7 @@
       const panel = $(`tab-${tab.dataset.tab}`);
       panel.hidden = !selected;
     });
+    if (button.dataset.tab === 'music') window.MobileTVMusic?.open();
     if (focus) button.focus();
   }
   tabs.forEach((button, index) => {

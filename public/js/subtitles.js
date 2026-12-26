@@ -1,8 +1,15 @@
 (() => {
   'use strict';
-  const $ = id => document.getElementById(id), video = $('tvVideo'), dialog = $('subtitleDialog');
+  const $ = id => document.getElementById(id), video = $('tvVideo'), dialog = $('subtitleDialog'), viewport = $('mediaViewport');
   if (!video || !dialog) return;
-  let state = null, identity = '', base = 0, delay = 0, cues = [], selectedName = '', track = null, enabled = false, pending = null, sequence = 0, nextPosition = 0, lastKeyword = '';
+  const overlay = viewport ? document.createElement('div') : null;
+  if (overlay) {
+    overlay.id = 'mpvSubtitleOverlay';
+    overlay.className = 'mpv-subtitle-overlay';
+    overlay.setAttribute('aria-hidden', 'true');
+    viewport.append(overlay);
+  }
+  let state = null, identity = '', base = 0, delay = 0, cues = [], selectedName = '', track = null, enabled = false, pending = null, sequence = 0, nextPosition = 0, lastKeyword = '', imageStyleWarn = false, lastOverlayText = '';
   const tabs = [...dialog.querySelectorAll('[role="tab"]')];
   const fonts = {
     system: '"Segoe UI", "Microsoft YaHei", sans-serif',
@@ -68,24 +75,52 @@
     const selectedPosition = $('subtitlePosition').value;
     const nextPosition = Object.hasOwn(positions, selectedPosition) ? selectedPosition : 'bottom';
     $('subtitlePreview').dataset.position = nextPosition;
+    if (overlay) overlay.dataset.position = nextPosition;
     if (position !== nextPosition) {
       position = nextPosition;
       // Chromium keeps the current cue's layout while paused. Recreate cues so a
       // position change updates the displayed caption at the current time too.
       renderTrack();
     }
+    syncOverlay();
   }
+  function syncOverlay() {
+    if (!overlay) return;
+    if (!window.MobileTVMpvActive?.() || !enabled || !cues.length) {
+      if (lastOverlayText) { overlay.replaceChildren(); lastOverlayText = ''; }
+      return;
+    }
+    const now = Number(window.MobileTVPlaybackPosition?.()) || 0;
+    const lines = [];
+    for (const cue of cues) {
+      const start = cue.start + delay, end = cue.end + delay;
+      if (now >= start && now <= end) lines.push(String(cue.text || ''));
+    }
+    const joined = lines.join('\n');
+    if (joined === lastOverlayText) return;
+    lastOverlayText = joined;
+    overlay.replaceChildren();
+    if (joined) {
+      const span = document.createElement('span');
+      span.className = 'mpv-subtitle-line';
+      span.textContent = joined;
+      overlay.append(span);
+    }
+  }
+  setInterval(() => { if (window.MobileTVMpvActive?.() && enabled && cues.length) syncOverlay(); }, 150);
   function renderTrack() {
     if (!track && cues.length) track = video.addTextTrack('subtitles', 'MobileTV 外挂字幕', '');
-    if (!track) return;
-    track.mode = 'hidden'; while (track.cues?.length) track.removeCue(track.cues[0]);
-    if (enabled) for (const cue of cues) {
-      const start = cue.start + delay - base, end = cue.end + delay - base; if (end <= 0) continue;
-      const content = String(cue.text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      const item = new VTTCue(Math.max(0, start), end, content);
-      positionCue(item); item.position = 50; item.size = 90; track.addCue(item);
+    if (track) {
+      track.mode = 'hidden'; while (track.cues?.length) track.removeCue(track.cues[0]);
+      if (enabled) for (const cue of cues) {
+        const start = cue.start + delay - base, end = cue.end + delay - base; if (end <= 0) continue;
+        const content = String(cue.text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const item = new VTTCue(Math.max(0, start), end, content);
+        positionCue(item); item.position = 50; item.size = 90; track.addCue(item);
+      }
+      track.mode = enabled ? 'showing' : 'disabled';
     }
-    track.mode = enabled ? 'showing' : 'disabled';
+    syncOverlay();
   }
   function renderCurrent() {
     const name = enabled ? selectedName : '字幕已关闭';
@@ -94,7 +129,7 @@
     $('subtitleOff').textContent = enabled ? '关闭字幕' : '启用字幕';
     $('subtitleOff').disabled = !enabled && !cues.length;
     $('btnSubtitles').setAttribute('aria-pressed', String(enabled));
-    $('subtitleImageStyleNote').hidden = !enabled || state?.burnSubtitle == null;
+    $('subtitleImageStyleNote').hidden = !enabled || state?.burnSubtitle == null || !imageStyleWarn;
   }
   function disable(notify = true) {
     if (notify) window.MobileTVTracks?.off();
@@ -181,16 +216,18 @@
   $('subtitleResetToken').addEventListener('click',async()=>{const result=await run(signal=>api('config',{token:''},signal),'正在恢复默认搜索…');if(result){config(result);$('subtitleToken').value='';message(result.configured?'已恢复使用订阅提供的 Token。':'已启用免 Token 的免费字幕搜索。');}});
   window.MobileTVSubtitles = {
     open,
-    showEmbedded(result, close = true) { apply(result,true,close); },
-    clearEmbedded() { cues=[];selectedName='';disable(false); },
-    showEmbeddedImage(name) { cues=[];disable(false);enabled=true;selectedName=name;renderCurrent(); },
+    sync: syncOverlay,
+    showEmbedded(result, close = true) { imageStyleWarn = false; apply(result,true,close); },
+    clearEmbedded() { cues=[];selectedName='';imageStyleWarn=false;disable(false); },
+    showEmbeddedImage(name, isImage = true) { cues=[];disable(false);enabled=true;imageStyleWarn=Boolean(isImage);selectedName=name;renderCurrent(); },
     setTimeline(value) { base=Math.max(0,Number(value)||0);renderTrack(); },
     setState(next) {
       const key=next?.url&&!['IDLE','STOPPED'].includes(next.status)?[next.protocol,next.metadata?.title,next.metadata?.bilibili?.cid||''].join('|'):'';
       if (next?.sessionId !== state?.sessionId || key !== identity) { cancel(); if(dialog.open)dialog.close(); }
-      if (key !== identity) { cues=[];selectedName='';delay=0;base=0;disable(false);identity=key; }
+      if (key !== identity) { cues=[];selectedName='';delay=0;base=0;imageStyleWarn=false;disable(false);identity=key; }
       state=next;
-      $('subtitleImageStyleNote').hidden = !enabled || state?.burnSubtitle == null;
+      $('subtitleImageStyleNote').hidden = !enabled || state?.burnSubtitle == null || !imageStyleWarn;
+      syncOverlay();
     }
   };
 })();

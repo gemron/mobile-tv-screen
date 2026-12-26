@@ -26,9 +26,20 @@ async function rawCall(site,path,body,signal){
 async function initialize(site,signal){
   if(site.initializing)return site.initializing;if(site.ready)return;
   site.initializing=(async()=>{
-    if(site.bootstrap){const data=json((await resource(site.api,{signal,limit:65536,timeout:8000})).text);site.api=webUrl(data.domain);site.bootstrap=false;}
+    if(site.bootstrap){
+      const data=json((await resource(site.api,{signal,limit:65536,timeout:8000})).text);
+      if (data.enabled === false || !data.domain) throw new Error('此站点的地址发布页没有启用可用接口，请更新订阅后重试');
+      site.api=webUrl(data.domain);site.bootstrap=false;
+    }
     const facts=await site.material.get('AppDrama',signal);site.publicParamsKey=facts.fields.c;
     if(!site.publicParamsKey)throw new Error('订阅插件缺少 AppDrama 请求参数');
+    // These feeds explicitly declare a static public key. Keep the signed request format.
+    if (site.extension.decrypt === '0' || site.extension.decrypt === 0) {
+      if (!site.extension.publicKey) throw new Error('订阅缺少此站点的公钥，请更新订阅后重试');
+      site.publicKey = site.extension.publicKey;
+      site.ready = true;
+      return;
+    }
     const time=Date.now(),r=random(16),request=pb.encode([[1,time],[2,rsa(String(time)+r,site.extension.publicKey)],[3,random(16)],[4,r],[5,random(16)]]);
     const data=pb.decode(await rawCall(site,'/api/v5/find/app/zone',request,signal));
     const key=[2,3,4,5].map(id=>pb.text(data,id)).join('');if(!key)throw new Error('AppDrama 密钥协商失败');site.publicKey=key;site.ready=true;

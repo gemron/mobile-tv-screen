@@ -6,11 +6,19 @@ const {createAppServer}=require('../src/server'),state=require('../src/services/
  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=10:duration=160','-f','lavfi','-i','sine=frequency=440:sample_rate=48000:duration=160','-f','lavfi','-i','sine=frequency=880:sample_rate=48000:duration=160','-i',sub,'-map','0:v','-map','1:a','-map','2:a','-map','3:s','-map','3:s','-map','3:s','-c:v','libx264','-preset','ultrafast','-g','20','-c:a:0','ac3','-ac:a:0','6','-c:a:1','aac','-c:s','mov_text','-metadata:s:a:0','language=jpn','-metadata:s:a:1','language=eng','-metadata:s:s:0','language=zho','-metadata:s:s:0','title=中文（简体）','-metadata:s:s:1','language=eng','-metadata:s:s:2','language=chi','-metadata:s:s:2','title=中文（繁体）','-movflags','+faststart',file],{windowsHide:true,timeout:30000});
  receiver=await createAppServer({port:0,enableDlna:false,enableAirplay:false,enableTvbox:false,enableBilibiliCast:false,dataDir:path.join(dir,'data')});receiver.app.get('/fixture.mp4',(req,res)=>res.sendFile(file));
  const base='http://127.0.0.1:'+receiver.port;browser=await browserDriver(path.join(dir,'browser'),{gpu:true,media:true,executablePath:path.join(process.env.ProgramFiles||'C:\\Program Files','Google/Chrome/Application/chrome.exe')});await browser.navigate(base);await browser.wait('window.MobileTVPlayerState');
+ await browser.wait('MobileTVPlayerState()?.status === "IDLE"');
+ const audioRequests=[];
+ receiver.server.on('request',req=>{
+   const url=new URL(req.url,base);
+   if(url.pathname==='/api/transcode' && url.searchParams.get('url')===base+'/fixture.mp4') audioRequests.push(url.searchParams.get('audioTrack'));
+ });
  state.setMedia({url:base+'/fixture.mp4',protocol:'Library',mediaType:'video',metadata:{title:'Tracks browser fixture',mimeType:'video/mp4',duration:160},autoPlay:true});
  await browser.wait('tvVideo.currentTime>1');await browser.click('#playerOptions summary');await browser.click('#mediaTracksRead');await browser.wait('mediaAudioTrack.options.length===3 && !mediaAudioTrack.disabled');
  assert.ok((await browser.evaluate('mediaAudioTrack.options[1].textContent')).includes('日语'));
  const before=await browser.evaluate('MobileTVPlaybackPosition()');await browser.evaluate('mediaAudioTrack.value="1";mediaAudioTrack.dispatchEvent(new Event("change"))');
- await browser.wait('tvVideo.src.includes("audioTrack=1") && tvVideo.currentTime>1 && !tvVideo.paused');assert.ok(await browser.evaluate('MobileTVPlaybackPosition()')>=before-1,'Audio changes preserve the absolute playback position');
+ await browser.wait('MobileTVPlayerState().audioTrack===1 && MobileTVActiveStreamMode()==="transcode" && tvVideo.currentTime>1 && !tvVideo.paused');
+ assert.equal(audioRequests.at(-1),'1','The receiver must actually receive the chosen track, even when the video uses a blob URL');
+ assert.ok(await browser.evaluate('MobileTVPlaybackPosition()')>=before-1,'Audio changes preserve the absolute playback position');
  await browser.click('#btnSubtitles');await browser.wait('document.querySelectorAll("#subtitleEmbedded button").length===3');
  for(const [width,height]of [[1440,900],[1280,720],[870,850],[600,700],[390,844]]){
    await browser.viewport(width,height);const box=await browser.evaluate(`(()=>{const e=subtitleDialog,r=e.getBoundingClientRect(),tabs=document.querySelector('.subtitle-tabs');return {x:r.left,right:r.right,y:r.top,bottom:r.bottom,overflow:e.scrollHeight-e.clientHeight,horizontal:e.scrollWidth-e.clientWidth,tabsFit:tabs.scrollWidth<=tabs.clientWidth,visiblePanels:[...e.querySelectorAll('[role=tabpanel]')].filter(panel=>!panel.hidden).length};})()`);

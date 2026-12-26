@@ -21,20 +21,60 @@
     }
   }
 
-  function toast(message) {
+  function toast(message, details) {
     const element = $('toast');
     if (!element) return;
     element.textContent = message;
+    if (details) element.append(errorActions(message, details));
     placeToast(element);
     element.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {element.classList.remove('show');if(typeof element.hidePopover==='function'&&element.matches(':popover-open'))element.hidePopover();}, 2600);
+    toastTimer = setTimeout(() => {
+      element.classList.remove('show');
+      if (typeof element.hidePopover === 'function' && element.matches(':popover-open')) element.hidePopover();
+      element.querySelector('.error-actions')?.remove();
+    }, details ? 10000 : 2600);
   }
   document.addEventListener('close',event=>{const element=$('toast');if(event.target.tagName==='DIALOG'&&element?.classList.contains('show'))placeToast(element);},true);
   let titleSection = '投屏', titleMedia = '', darkFrame;
   const windowControls = navigator.windowControlsOverlay;
+  const customWindowControls = window.mobileTVWindowControls || null;
+  let customMaxBtn = null;
+  if (customWindowControls) {
+    const bar = document.createElement('div');
+    bar.className = 'window-controls';
+    bar.setAttribute('aria-label', '窗口控制');
+    const makeBtn = (cls, label, svgPath, handler) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'window-control-btn ' + cls;
+      btn.setAttribute('aria-label', label);
+      btn.title = label;
+      btn.innerHTML = `<svg viewBox="0 0 12 12" aria-hidden="true">${svgPath}</svg>`;
+      btn.addEventListener('click', handler);
+      return btn;
+    };
+    const minBtn = makeBtn('is-minimize', '最小化', '<path d="M2 6h8"/>', () => customWindowControls.minimize());
+    customMaxBtn = makeBtn('is-maximize', '最大化', '<rect x="2" y="2" width="8" height="8" rx="1"/>', () => customWindowControls.toggleMaximize());
+    const closeBtn = makeBtn('is-close', '关闭', '<path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/>', () => customWindowControls.close());
+    bar.append(minBtn, customMaxBtn, closeBtn);
+    document.body.append(bar);
+    customWindowControls.onMaximized(maximized => {
+      document.documentElement.toggleAttribute('data-window-maximized', maximized);
+      if (customMaxBtn) {
+        const label = maximized ? '还原' : '最大化';
+        customMaxBtn.setAttribute('aria-label', label);
+        customMaxBtn.title = label;
+        customMaxBtn.innerHTML = maximized
+          ? '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.5 3.5V2h6.5v6.5H8.5"/><rect x="2" y="3.5" width="6.5" height="6.5" rx=".8"/></svg>'
+          : '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2" y="2" width="8" height="8" rx="1"/></svg>';
+      }
+    });
+  }
   function syncWindowControls() {
-    document.documentElement.toggleAttribute('data-window-controls', Boolean(windowControls?.visible && !document.fullscreenElement));
+    const active = Boolean((windowControls?.visible || customWindowControls) && !document.fullscreenElement);
+    document.documentElement.toggleAttribute('data-window-controls', active);
+    document.documentElement.toggleAttribute('data-custom-window-controls', Boolean(customWindowControls && !document.fullscreenElement));
   }
   windowControls?.addEventListener('geometrychange', syncWindowControls);
   document.addEventListener('fullscreenchange', syncWindowControls);
@@ -52,7 +92,7 @@
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0b1120' : '#ffffff');
     window.mobileTVSetWindowControlsDark?.(dark);
   }
-  window.MobileTVUI = { toast, updateTitle };
+  window.MobileTVUI = { toast, updateTitle, errorActions };
 
   try {
     document.documentElement.dataset.theme = localStorage.getItem('mobiletv-theme') === 'dark' ? 'dark' : 'light';
@@ -129,23 +169,88 @@
   bind('btnCloseLogs', () => setLogsOpen(false));
   bind('logBackdrop', () => setLogsOpen(false));
 
-  bind('btnCopyUrl', async () => {
+  async function copyText(text, label, trigger) {
+    function copied() {
+      if (!trigger.closest('.toast')) return toast(label + '已复制');
+      // Leave the other domains available for copying from the same toast.
+      trigger.textContent = '已复制';
+      clearTimeout(trigger.copyTimer);
+      trigger.copyTimer = setTimeout(() => { trigger.textContent = '复制' + label; }, 1500);
+    }
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        copied();
+        return;
+      }
+    } catch { /* Some embedded browsers only support selection-based copying. */ }
+    const input = document.createElement('textarea');
+    input.value = text;
+    input.readOnly = true;
+    input.style.cssText = 'position:fixed;left:-9999px;top:0';
+    (trigger.closest('dialog[open]') || document.body).append(input);
+    try {
+      input.select();
+      if (!document.execCommand('copy')) throw new Error('Copy unavailable');
+      copied();
+    } catch { toast('复制未成功，可选中文字手动复制'); }
+    finally { input.remove(); trigger.focus({ preventScroll: true }); }
+  }
+
+  function errorActions(message, details, source) {
+    const domain = typeof details === 'string' ? details : details?.domain;
+    const actions = document.createElement('span');
+    actions.className = 'error-actions';
+    function button(label, value, parent = actions) {
+      const control = document.createElement('button');
+      control.type = 'button';
+      control.className = 'text-button';
+      control.textContent = '复制' + label;
+      control.addEventListener('click', () => copyText(value, label, control));
+      if (label === '域名') control.setAttribute('aria-label', '复制域名 ' + value);
+      parent.append(control);
+    }
+    const hosts = new Map();
+    for (const hop of details?.redirects || []) {
+      if (!hosts.has(hop.from)) hosts.set(hop.from, '请求域名');
+      hosts.set(hop.to, hop.status + ' 跳转');
+    }
+    if (domain && !hosts.has(domain)) hosts.set(domain, '失败域名');
+    const lines = [source, message];
+    const multiple = hosts.size > 1;
+    for (const [name, label] of hosts) {
+      let row = actions;
+      if (multiple) {
+        row = document.createElement('span');
+        row.className = 'error-host';
+        const role = document.createElement('span');
+        role.className = 'error-host-label';
+        role.textContent = label;
+        row.append(role);
+        actions.append(row);
+      }
+      const host = document.createElement('code');
+      host.textContent = name;
+      row.append(host);
+      const failed = multiple && name === domain && label !== '失败域名';
+      if (failed) {
+        const badge = document.createElement('span');
+        badge.className = 'error-host-failed';
+        badge.textContent = '失败';
+        row.append(badge);
+      }
+      button('域名', name, row);
+      lines.push(multiple ? label + '  ' + name + (failed ? '（失败）' : '') : name);
+    }
+    if (multiple) button('全部域名', [...hosts.keys()].join('\n'));
+    button('错误信息', lines.filter(Boolean).join('\n'));
+    return actions;
+  }
+
+  bind('btnCopyUrl', event => {
     const text = $('mobileUrlText').textContent;
     if (!text.startsWith('http')) return toast('连接地址还未就绪');
-    try {
-      if (navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
-      else {
-        const input = document.createElement('textarea');
-        input.value = text;
-        input.style.cssText = 'position:fixed;left:-9999px;top:0';
-        document.body.appendChild(input);
-        input.select();
-        let copied;
-        try { copied = document.execCommand('copy'); } finally { input.remove(); $('btnCopyUrl').focus(); }
-        if (!copied) throw new Error('Copy unavailable');
-      }
-      toast('连接地址已复制');
-    } catch { toast('复制未成功，可选中连接地址手动复制'); }
+    copyText(text, '连接地址', event.currentTarget);
   });
 
   document.addEventListener('keydown', (event) => {
@@ -155,7 +260,7 @@
       const dialog = [...document.querySelectorAll('dialog[open]')].at(-1);
       if (dialog) { dialog.close(); event.preventDefault(); }
       else if ($('logDrawer')?.classList.contains('open')) { setLogsOpen(false); event.preventDefault(); }
-      else if ($('playerOptions')?.open) { $('playerOptions').open = false; event.preventDefault(); }
+      else if ($('playerOptions')?.open) { $('btnClosePlayerOptions').click(); event.preventDefault(); }
       return;
     }
     if (event.key === 'Tab' && $('logDrawer')?.classList.contains('open')) {

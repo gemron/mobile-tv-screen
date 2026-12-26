@@ -6,7 +6,8 @@
   const position=()=>Number(window.MobileTVPlaybackPosition?.())||Number(video.currentTime)||0;
   function clear(){layer.replaceChildren();}
   function locate(time){let low=0,high=items.length;while(low<high){const middle=(low+high)>>1;if(items[middle].time<time)low=middle+1;else high=middle;}index=low;}
-  function pause(){layer.dataset.paused=String(video.paused||video.readyState<3||state?.status!=='PLAYING');}
+  const isPaused=()=>window.MobileTVMpvActive?.()?!window.MobileTVMpvPlaying?.():(video.paused||video.readyState<3||state?.status!=='PLAYING');
+  function pause(){layer.dataset.paused=String(isPaused());}
   function push(item){
     if(state?.protocol!=='BilibiliCast'||state.danmakuEnabled===false||!item?.text||layer.childElementCount>=40)return;
     const node=document.createElement('span'),mode=Number(item.mode)||1,rows=Math.max(1,Math.min(8,Math.floor(viewport.clientHeight/36)));
@@ -29,10 +30,11 @@
   setInterval(()=>{
     if(layer.hidden||!key)return;const time=position();
     if(last<0||Math.abs(time-last)>2.5){clear();locate(Math.max(0,time-.3));}last=time;
-    if(video.paused||video.readyState<3)return;
+    if(isPaused())return;
     let count=0;while(index<items.length&&items[index].time<=time+.15&&count<4){const item=items[index++];if(item.time>=time-1){push(item);count++;}}
     pause();
   },250);
-  for(const event of ['playing','pause','waiting','seeking','seeked'])video.addEventListener(event,()=>{if(event==='seeking'){clear();last=-1;}pause();});
-  window.MobileTVDanmaku={update,push};
+  function onSeeking(){clear();last=-1;pause();}
+  for(const event of ['playing','pause','waiting','seeking','seeked'])video.addEventListener(event,()=>{if(event==='seeking')onSeeking();else pause();});
+  window.MobileTVDanmaku={update,push,onSeeking};
 })();

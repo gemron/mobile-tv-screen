@@ -1,5 +1,6 @@
 const { createHash } = require('crypto');
 const { resource } = require('../http');
+const { subscriptionResource } = require('../subscription-resource');
 const { json, webUrl, cleanHeaders } = require('../format');
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const text = value => String(value || '').replace(/<[^>]*>/g, '').trim();
@@ -8,7 +9,9 @@ const permutation = [46,47,18,2,53,8,23,32,15,50,10,31,58,3,45,35,27,43,5,49,33,
 function describe(raw, base) {
   if (!/^csp_Bili(?:YS|Guard)?$/.test(raw.api)) return null;
   const ext = typeof raw.ext === 'object' && raw.ext || {};
-  return { adapter: 'bili', seasonMode: raw.api === 'csp_BiliYS', implementation: 'node-bilibili', supported: true, api: webUrl(ext.apiUrl || 'https://api.bilibili.com/', base), extension: ext, headers: cleanHeaders({ 'user-agent': UA, referer: 'https://www.bilibili.com/', ...raw.header, ...raw.headers, ...(ext.cookie ? { cookie: ext.cookie } : {}) }) };
+  // Some lists put the address of a separate file here. It is not a Cookie.
+  const cookie = typeof ext.cookie === 'string' && !/^\s*https?:\/\//i.test(ext.cookie) ? ext.cookie : '';
+  return { adapter: 'bili', seasonMode: raw.api === 'csp_BiliYS', implementation: 'node-bilibili', supported: true, api: webUrl(ext.apiUrl || 'https://api.bilibili.com/', base), extension: ext, headers: cleanHeaders({ 'user-agent': UA, referer: 'https://www.bilibili.com/', ...raw.header, ...raw.headers, ...(cookie ? { cookie } : {}) }) };
 }
 
 function sign(params, image, sub, seconds = Math.floor(Date.now() / 1000)) {
@@ -42,7 +45,7 @@ async function search(site, keyword, page = 1, filters = {}, signal) {
 async function configuration(site, signal) {
   if (!site.extension.json) return { class: [{ type_id: '综合', type_name: '综合' }] };
   if (site.biliConfig && site.biliConfig.expires > Date.now()) return site.biliConfig.data;
-  const data = json((await resource(webUrl(site.extension.json), { signal })).text);
+  const data = json((await subscriptionResource(webUrl(site.extension.json), { signal, timeout: 10000 })).text);
   site.biliConfig = { data, expires: Date.now() + 300000 }; return data;
 }
 
@@ -57,7 +60,8 @@ async function list(site, { id = '', page = 1, keyword = '', filters = {} } = {}
     const rows=data.result||data.list||[];
     return {class:classes,list:rows.map(row=>({vod_id:String(row.season_id),vod_name:text(row.title),vod_pic:row.cover,vod_remarks:row.index_show||row.new_ep?.index_show||'',vod_content:text(row.desc)})),page,pagecount:Math.ceil((data.total||data.numResults||rows.length)/20)||page};
   }
-  const config = await configuration(site, signal);
+  // A direct search already has a query and can work without a category file.
+  const config = (keyword || id) && site.extension.json ? site.biliConfig?.data || {} : await configuration(site, signal);
   const classes = (config.class || []).filter(c => c.type_id !== 'peizhi');
   const word = keyword || id || classes[0]?.type_id;
   const data = word ? await search(site, word, page, filters, signal) : await api(site, '/x/web-interface/popular', { ps: 20, pn: page }, signal);

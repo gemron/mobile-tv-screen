@@ -6,8 +6,8 @@ function describe(raw,base){
   const name=/^csp_(Appgz|Gz360|Hmys)(?:Guard)?$/.exec(raw.api)?.[1];if(!name)return null;
   const plugin=name==='Gz360'?'Appgz':name;
   const ext=typeof raw.ext==='object'&&raw.ext||{};
-  if(name==='Gz360')return {adapter:'appgz',materialPlugin:'Gz360',api:webUrl(ext.siteUrl||'https://api.h27sq4f.com/',base),extension:ext,supported:true,implementation:'node-gz360',headers:cleanHeaders(raw.header||raw.headers),deviceId:crypto.randomUUID().replace(/-/g,'')};
-  return {adapter:plugin==='Hmys'?'hmys':'appgz',api:webUrl(ext.siteUrl||(plugin==='Hmys'?'https://u.gslock.com/':'http://api.nstpsw.com/'),base),extension:ext,supported:true,implementation:'node-'+plugin.toLowerCase(),headers:cleanHeaders(raw.header||raw.headers),deviceId:crypto.randomUUID().replace(/-/g,'')};
+  if(name==='Gz360')return {adapter:'appgz',materialPlugin:'Gz360',api:webUrl(ext.siteUrl||'https://apinew.uozvr.com/',base),extension:ext,supported:true,implementation:'node-gz360',headers:cleanHeaders(raw.header||raw.headers),deviceId:crypto.randomUUID().replace(/-/g,'')};
+  return {adapter:plugin==='Hmys'?'hmys':'appgz',api:webUrl(ext.siteUrl||(plugin==='Hmys'?'https://u.gslock.com/':'https://sdapi.m5rwgtj.com/'),base),extension:ext,supported:true,implementation:'node-'+plugin.toLowerCase(),headers:cleanHeaders(raw.header||raw.headers),deviceId:crypto.randomUUID().replace(/-/g,'')};
 }
 function aes(data,key,iv,encrypt=false){
   const k=Buffer.from(key),v=Buffer.from(iv);if(![16,24,32].includes(k.length)||v.length!==16)throw new Error('站点加密参数格式已变化');
@@ -81,7 +81,9 @@ async function list(site,{id='',page=1,keyword='',filters={}}={},signal){
     data=await appgzCall(site,keyword?'/App/Index/findMoreVod':'/App/IndexList/indexList',keyword?{keywords:keyword,order_val:'1'}:{tid:id||'1',page:String(page),pageSize:'30',sort:'d_id',year:filters.year||'',area:filters.area||'',sub:''},signal);
   }
   const items=Array.isArray(data)?data:data.list||data.data||[];
-  return {class:classes,list:(Array.isArray(items)?items:[]).map(video),page,pagecount:items.length>=20?Number(page)+1:Number(page),total:0};
+  // findMoreVod returns one batch and has no page parameter.
+  const singleBatch = site.adapter === 'appgz' && keyword;
+  return {class:classes,list:(Array.isArray(items)?items:[]).map(video),page,pagecount:!singleBatch && items.length>=20?Number(page)+1:Number(page),total:0};
 }
 async function detail(site,id,signal){
   await initialize(site,signal);
@@ -91,12 +93,14 @@ async function detail(site,id,signal){
   }
   const data=await appgzCall(site,'/App/IndexPlay/playInfo',{vod_id:id,token_id:'',token:site.appToken,mobile_time:String(Math.floor(Date.now()/1000))},signal),item=data.vodInfo||data,lines=[];
   const groups=await appgzCall(site,'/App/Resource/Vurl/show',{vurl_cloud_id:'2',vod_d_id:id},signal);
-  for(const quality of site.materialPlugin==='Gz360'?['3840','2160','1080','720','480','360','240']:['1080','720','480']){
+  if (!Array.isArray(groups?.list) || !groups.list.length) throw new Error('瓜子尚未发布本片选集，请稍后刷新或换源');
+  const levels = new Set(groups.list.flatMap(e => Object.keys(e?.play || {})).filter(q => /^\d{3,4}$/.test(q)));
+  for(const quality of [...levels].sort((a,b)=>Number(b)-Number(a))){
     const episodes=[];
     for(const item of groups.list||[]){
-      if(String(item.pay_playable)==='0')continue;
+      if(!item || String(item.pay_playable)==='0')continue;
       const param=item.play?.[quality]?.param;if(!param)continue;
-      const values=Object.fromEntries(new URLSearchParams(param));values.vod_id=values.vod_d_id;delete values.vod_d_id;
+      const values=Object.fromEntries(new URLSearchParams(param));values.vod_id=values.vod_d_id||values.vod_id||id;delete values.vod_d_id;
       episodes.push({name:item.title||String(item.sort||episodes.length+1),id:Buffer.from(JSON.stringify(values)).toString('base64url')});
     }
     if(episodes.length)lines.push({name:quality+'P',episodes});
@@ -113,6 +117,19 @@ async function resolve(site,episode,signal){
     return {url:data.vod_url,parse:0,type:'hls',header:{'user-agent':'Mozi',accept:'*/*'},playlistContext:data.ck?{kind:'hmys',ck:data.ck,sign:(await facts(site,signal)).fields.KJ}:null};
   }
   const data=await appgzCall(site,'/App/Resource/VurlDetail/showOne',entry,signal);
-  const url=data.url||data.play_url||data.vod_url;if(!url)throw new Error('瓜子未返回播放地址');return {url,parse:0,header:{...site.headers,'user-agent':'Lavf/57.83.100'}};
+  if (String(data.pay_playable)==='0') throw new Error('瓜子未授予当前账号此集的播放权限，请更换影片或片源');
+  const url=data.url||data.play_url||data.vod_url;
+  if(!url)throw new Error('瓜子未返回播放地址');
+  const header=cleanHeaders({'user-agent':'Lavf/57.83.100', ...cleanHeaders(data.header)});
+  if (data.state === 'VIP') {
+    // Some versions still return a URL when the media server denies the current session.
+    try { await require('../playback').sniffType(webUrl(url),header,signal); }
+    catch (error) {
+      signal?.throwIfAborted();
+      if (/HTTP (401|403)\b/.test(error.message)) throw new Error('瓜子标记该线路为会员内容，媒体服务器拒绝播放，请更换片源');
+      throw error;
+    }
+  }
+  return {url,parse:0,header,inheritHeaders:false};
 }
 module.exports={describe,list,detail,resolve,aes,rsaDecode,rsaEncrypt,appgzCall,hmysCall};

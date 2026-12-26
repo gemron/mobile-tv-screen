@@ -25,7 +25,8 @@
     data.subtitles.forEach((t,index)=>{
       const button=element('button','','subtitle-result');button.type='button';
       button.setAttribute('aria-pressed',String(t.index===selected?.index));
-      button.append(element('strong',`${index+1} · ${label(t,index)}`),element('span',t.kind==='image'?'图像字幕 · 需要兼容转码':t.kind==='text'?'内置文字字幕':'暂不支持的字幕格式'));
+      const nativeMpv = Boolean(window.MobileTVMpvActive?.());
+      button.append(element('strong',`${index+1} · ${label(t,index)}`),element('span',t.kind==='image'?(nativeMpv?'图像字幕 · MPV 原生渲染':'图像字幕 · 需要兼容转码'):t.kind==='text'?(nativeMpv?'内置文字字幕 · MPV 原生渲染':'内置文字字幕'):'暂不支持的字幕格式'));
       button.disabled=t.kind==='unsupported';button.addEventListener('click',()=>choose(t,index));list.append(button);
     });
   }
@@ -43,7 +44,7 @@
         if(match){selected={...match,name:selected.name};captions(false);}else{off();window.MobileTVSubtitles?.clearEmbedded();}
       }
       const audio=data.audio[state.audioTrack??0];
-      const remuxing=state.streamMode==='transcode'||window.MobileTVActiveStreamMode?.()==='transcode';
+      const remuxing=state.streamMode==='transcode'||window.MobileTVActiveStreamMode?.()==='transcode'||Boolean(window.MobileTVMpvActive?.());
       if(automatic&&!remuxing&&audio&&['ac3','eac3','dts','truehd','mlp','wmav2','wmapro','pcm_bluray','pcm_dvd','pcm_s24le','pcm_s32le','alac','mp2'].includes(audio.codec)){
         display({audioTrack:state.audioTrack??0,streamMode:'transcode'});window.MobileTVUI?.toast('已将 '+audio.codec.toUpperCase()+' 音轨转换为 AAC 立体声，保留视频画质');
       }
@@ -52,7 +53,14 @@
     probe={controller,promise};return promise;
   }
   async function choose(track,index) {
-    off({keepBurn:track.kind==='image'});selected={...track,name:label(track,index)};render();
+    const nativeMpv = Boolean(window.MobileTVMpvActive?.());
+    off({keepBurn:track.kind==='image'||nativeMpv});selected={...track,name:label(track,index)};render();
+    if(nativeMpv){
+      display({burnSubtitle:index});
+      window.MobileTVSubtitles?.showEmbeddedImage(selected.name, track.kind === 'image');
+      $('subtitleDialog').close();
+      return;
+    }
     if(track.kind==='image'){
       const session=state?.sessionId;
       const status=$('subtitleEmbeddedStatus');status.replaceChildren(element('span','兼容播放会把字幕合入画面，输出最高 1080p、30 帧/秒。'));
@@ -91,14 +99,34 @@
   video.addEventListener('timeupdate',update);video.addEventListener('seeking',()=>{captionRequest?.abort();captionRequest=null;windowRange=null;retryAt=0;update();});
   $('subtitleEmbeddedCancel').addEventListener('click',()=>{serial++;probe?.controller.abort();probe=null;$('mediaTracksRead').disabled=false;$('subtitleEmbeddedRead').disabled=false;captionRequest?.abort();captionRequest=null;retryAt=Infinity;captionMessage('已取消读取，点击语言可重试');});
   $('mediaTracksRead').addEventListener('click',()=>read());$('subtitleEmbeddedRead').addEventListener('click',()=>read());
-  $('mediaAudioTrack').addEventListener('change',event=>{const index=event.target.value===''?null:Number(event.target.value);display({audioTrack:index,streamMode:'transcode'});});
+  $('mediaAudioTrack').addEventListener('change',event=>{
+    const index=event.target.value===''?null:Number(event.target.value);
+    if(window.MobileTVMpvActive?.()) display({audioTrack:index});
+    else display({audioTrack:index,streamMode:'transcode'});
+  });
+  function setMpvTracks(trackList) {
+    if(!window.MobileTVMpvActive?.()||!Array.isArray(trackList))return;
+    const audio=trackList.filter(t=>t?.type==='audio').map((t,idx)=>({
+      index:idx,id:t.id,title:t.title||'',language:t.lang||'und',codec:String(t.codec||'').toLowerCase(),channels:Number(t['demux-channel-count'])||0,
+    }));
+    const subtitles=trackList.filter(t=>t?.type==='sub').map((t,idx)=>{
+      const codec=String(t.codec||'').toLowerCase();
+      const image=/pgs|dvd|dvb|vob|xsub|bitmap/i.test(codec);
+      return { index:idx,id:t.id,title:t.title||'',language:t.lang||'und',codec,forced:Boolean(t.forced),kind:image?'image':'text' };
+    });
+    data={audio,subtitles};
+    render();
+    message(`${audio.length} 条音轨 · ${subtitles.length} 条内置字幕 · MPV 原生切换`);
+    captionMessage();
+  }
   window.MobileTVTracks={
-    read,off,
+    read,off,setMpvTracks,
     setState(next){
       const nextIdentity=next?.url&&!['IDLE','STOPPED'].includes(next.status)?[next.sessionId,next.url].join('|'):'',nextMovie=nextIdentity?[next.protocol,next.metadata?.title,next.metadata?.bilibili?.cid||''].join('|'):'';
       const changed=nextIdentity!==identity;
       if(changed){serial++;probe?.controller.abort();probe=null;$('mediaTracksRead').disabled=false;$('subtitleEmbeddedRead').disabled=false;captionRequest?.abort();captionRequest=null;captionMessage();retryAt=0;if(nextMovie!==movie)selected=null;windowRange=null;data=null;identity=nextIdentity;movie=nextMovie;}
       state=next;if(changed)render();else $('mediaAudioTrack').value=next?.audioTrack==null?'':String(next.audioTrack);
+      if(window.MobileTVMpvActive?.())return;
       let decoded=next?.url||'';try{decoded=decodeURIComponent(decoded);}catch{}
       const isMkv=/matroska/i.test(next?.metadata?.mimeType||'')||/\.mkv(?:$|[?#&])/i.test(decoded);
       if(nextIdentity&&!next.metadata?.isLive&&(/drive\.quark\.cn/i.test(decoded)||(isMkv&&next.streamMode!=='transcode')||selected))read({automatic:true});

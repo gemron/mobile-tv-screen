@@ -1,6 +1,7 @@
 // Original Node adapters for the public HTML interfaces used by these spiders.
-// No Android bytecode, native library or third-party page script is executed.
+// No Android bytecode, native library or third-party page script is executed in Node.
 const { resource, postJson } = require('./http');
+const { websiteResource } = require('./website-resource');
 const { webUrl, json, cleanHeaders, loadMarkup } = require('./format');
 
 const definitions = {
@@ -21,7 +22,13 @@ function describe(raw, base) {
 }
 
 async function page(site, address, signal) {
-  const response = await resource(webUrl(address, site.api), { headers: site.headers, signal, limit: 4 * 1024 * 1024 });
+  const url = webUrl(address, site.api);
+  const headers = new URL(url).origin === new URL(site.api).origin ? site.headers : { 'user-agent': site.headers['user-agent'] };
+  const response = site.adapter === 'dm84' || site.plugin === 'SaoHuo' ? await websiteResource(site, url, {
+    headers, signal, timeout: 3500,
+    htmlReady: html => /(?:<iframe[^>]+hhjx\.hhplayer\.com|window\.__HHJX_BOOTSTRAP__\s*=|class="(?:item|play_list|episode)(?: |"))/.test(html),
+  })
+    : await resource(url, { headers, signal, limit: 4 * 1024 * 1024 });
   return { $: loadMarkup(response.text), url: response.url, text: response.text };
 }
 
@@ -124,7 +131,7 @@ async function resolve(site, episode, signal) {
   const headers = { ...site.headers, referer: response.url };
   const direct = value => /\.(m3u8|mp4|flv)(?:[?#]|$)/i.test(value || '');
   let url = response.$('video[src], source[src]').first().attr('src');
-  if (site.adapter === 'dm84') {
+  if (site.adapter === 'dm84' || site.plugin === 'SaoHuo') {
     const frame = response.$('iframe[src]').first().attr('src');
     if (!url && frame) {
       const address = new URL(frame, response.url), media = address.searchParams.get('url');
@@ -133,8 +140,9 @@ async function resolve(site, episode, signal) {
       else response = await page(site, address.href, signal);
     }
     const bootstrap = scriptObject(response.text, /window\.__HHJX_BOOTSTRAP__\s*=|var\s+player_\w+\s*=/);
-    if (bootstrap?.key && bootstrap.url) {
-      const parsed = await postJson('https://hhjx.hhplayer.com/api/parse', { url: bootstrap.url, t: Number(bootstrap.t) || 0, key: bootstrap.key, client_fallback: false }, { headers: { ...headers, origin: 'https://hhjx.hhplayer.com' }, signal });
+    if (bootstrap?.key && bootstrap.url && new URL(response.url).hostname === 'hhjx.hhplayer.com') {
+      const playerHeaders = { 'user-agent': headers['user-agent'], referer: response.url, origin: 'https://hhjx.hhplayer.com' };
+      const parsed = await postJson('https://hhjx.hhplayer.com/api/parse', { url: bootstrap.url, t: Number(bootstrap.t) || 0, key: bootstrap.key, client_fallback: false }, { headers: playerHeaders, signal });
       url = parsed.url;
     } else if (bootstrap?.url) url = decodePlayerUrl(bootstrap);
     if (!url) {
@@ -148,8 +156,11 @@ async function resolve(site, episode, signal) {
     if (encoded) url = Buffer.from(encoded[1], 'base64').toString('utf8');
   }
   if (!url || !direct(url)) throw new Error('该线路未返回直链媒体，请选择其他线路或 JSON 解析器');
-  // Dm84's MP4 CDN rejects a page Referer. Use only its declared media headers.
-  return { url: webUrl(url, response.url), parse: 0, header: site.adapter === 'dm84' ? site.headers : headers };
+  // These hosted players do not share the catalogue's browsing session.
+  if (site.adapter === 'dm84' || site.plugin === 'SaoHuo') {
+    return { url: webUrl(url, response.url), parse: 0, inheritHeaders: false, header: { 'user-agent': site.headers['user-agent'] } };
+  }
+  return { url: webUrl(url, response.url), parse: 0, header: headers };
 }
 
 function decodePlayerUrl(player) {

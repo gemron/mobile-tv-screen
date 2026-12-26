@@ -104,6 +104,34 @@ async function run() {
   assert.equal(await browser.evaluate('!quickUrlInput.value && !quickUrlInput.hasAttribute("aria-invalid") && document.activeElement===quickUrlInput'),true);
   await browser.click('#playSample');
   await browser.wait('tvVideo.currentTime>0.1 && !tvVideo.paused');
+  await browser.click('#btnPlayPause');
+  await browser.wait('tvVideo.paused');
+  await browser.click('#btnFullscreen');
+  await browser.wait('!!document.fullscreenElement');
+  await browser.click('#btnFullscreen');
+  await browser.wait('!document.fullscreenElement');
+  for (const [width,height] of [[1280,820],[825,510],[700,440],[601,480],[560,316],[390,810],[360,204],[320,640]]) {
+    await browser.viewport(width,height);
+    await browser.click('#playerOptions > summary');
+    await browser.wait('playerOptions.open');
+    const layout = await browser.evaluate(`(() => {
+      const panel=document.querySelector('.player-options-panel').getBoundingClientRect();
+      const content=document.querySelector('.player-options-layout'), close=btnClosePlayerOptions.getBoundingClientRect();
+      const controls=[btnRewind15,btnPlayPause,btnForward15,btnMute,volumeSlider,playerRate,btnSubtitles,playerOptions,btnFullscreen];
+      return {
+        fits:panel.left>=0 && panel.right<=innerWidth+1 && panel.top>=0 && panel.bottom<=innerHeight+1,
+        overflow:content.scrollWidth-content.clientWidth,
+        close:document.elementFromPoint(close.x+close.width/2,close.y+close.height/2)?.closest('button')?.id,
+        outside:controls.filter(e=>e.getBoundingClientRect().right>innerWidth+1 || e.getBoundingClientRect().left<0).map(e=>e.id),
+        nativeDetail:playerDetail.getBoundingClientRect().width>0,
+      };
+    })()`);
+    assert.deepEqual(layout,{fits:true,overflow:0,close:'btnClosePlayerOptions',outside:[],nativeDetail:false},JSON.stringify({width,height,layout}));
+    await browser.key('Escape');
+    await browser.wait('!playerOptions.open && document.activeElement===playerOptions.querySelector("summary")');
+  }
+  await browser.viewport(1280,820);
+  console.log('PASS: fullscreen, settings, keyboard focus and compact controls on desktop, narrow and short viewports');
   await browser.evaluate('btnStopCast.click()');
   await browser.wait('!document.body.classList.contains("casting-active")');
   await browser.evaluate(`quickUrlInput.value=${JSON.stringify(base + '/api/sample-video.mp4')}; quickUrlInput.focus()`);

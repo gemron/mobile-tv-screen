@@ -1,5 +1,5 @@
 const fs=require('fs'),path=require('path'),os=require('os'),assert=require('assert/strict'),{execFileSync}=require('child_process');
-const {Mp4Timeline}=require('../src/services/mp4Timeline');
+const {Mp4Timeline,mp4NeedsAudioSync}=require('../src/services/mp4Timeline');
 const directory=fs.mkdtempSync(path.join(os.tmpdir(),'MobileTV MP4 timeline '));
 const run=(bin,args)=>execFileSync(bin,args,{windowsHide:true,timeout:30000,maxBuffer:4*1024*1024});
 try{
@@ -33,5 +33,36 @@ try{
  }
  const oversized=new Mp4Timeline(),header=Buffer.alloc(8);header.writeUInt32BE(4*1024*1024);header.write('moov',4);oversized.write(header);assert.equal(oversized.disabled,true);assert.deepEqual(oversized.ranges(),[]);
  const malformed=new Mp4Timeline();malformed.write(Buffer.from([0,0,0,2,109,111,111,102]));assert.equal(malformed.disabled,true);
- console.log('PASS: complete-fragment A/V ranges match FFprobe with B-frames/edit lists and non-keyframe seeks; partial payloads, split headers and oversized metadata stay safe');
-}finally{const target=fs.realpathSync(directory);assert.equal(path.dirname(target).toLowerCase(),fs.realpathSync(os.tmpdir()).toLowerCase());assert.ok(path.basename(target).startsWith('MobileTV MP4 timeline '));fs.rmSync(target,{recursive:true,force:true});}
+ // Verify audio-clock gap detection on a >12 MiB moov (simulating a 4K 60fps MP4)
+ // without reading the video track payload, plus small 3-20ms gaps and zero-mean jitter.
+ const box=(type,body)=>{const hdr=Buffer.alloc(8);hdr.writeUInt32BE(8+body.length,0);hdr.write(type,4,'ascii');return Buffer.concat([hdr,body]);};
+ const full=(type,ver,body)=>{const v=Buffer.alloc(4);v[0]=ver;return box(type,Buffer.concat([v,body]));};
+ const makeStts=entries=>{const b=Buffer.alloc(4+entries.length*8);b.writeUInt32BE(entries.length,0);entries.forEach(([c,d],i)=>{b.writeUInt32BE(c,4+i*8);b.writeUInt32BE(d,8+i*8);});return full('stts',0,b);};
+ const makeHdlr=type=>{const b=Buffer.alloc(20);b.write(type,4,'ascii');return full('hdlr',0,b);};
+ const makeMdhd=scale=>{const b=Buffer.alloc(20);b.writeUInt32BE(scale,8);return full('mdhd',0,b);};
+ const makeStsd=fmt=>{const entry=Buffer.alloc(16);entry.writeUInt32BE(16,0);entry.write(fmt,4,'ascii');const b=Buffer.alloc(4);b.writeUInt32BE(1,0);return full('stsd',0,Buffer.concat([b,entry]));};
+ const makeLargeMp4=async(audioEntries)=>{
+  const videoPad=Buffer.alloc(16*1024*1024);
+  const videoTrak=box('trak',box('mdia',Buffer.concat([makeMdhd(90000),makeHdlr('vide'),box('minf',box('stbl',box('stsz',videoPad)))])));
+  const audioTrak=box('trak',box('mdia',Buffer.concat([makeMdhd(48000),makeHdlr('soun'),box('minf',box('stbl',Buffer.concat([makeStsd('mp4a'),makeStts(audioEntries)])))])));
+  const moov=box('moov',Buffer.concat([box('mvhd',Buffer.alloc(100)),videoTrak,audioTrak]));
+  const ftyp=box('ftyp',Buffer.from('isom\0\0\0\0isom'));
+  const file=Buffer.concat([ftyp,moov]);
+  let bytesRead=0,reqs=0;
+  const result=await mp4NeedsAudioSync(async(start,len)=>{reqs++;const buf=file.subarray(start,Math.min(file.length,start+len));bytesRead+=buf.length;return{buffer:buf,total:file.length};});
+  return {result,bytesRead,reqs};
+ };
+ // Real-world 4K 60fps pattern: ~1% tiny 10ms gaps (+0.1% drift rate, >= 0.15s) inside a 16+ MiB moov.
+ const microGaps=[];for(let i=0;i<30;i++)microGaps.push([450,1024],[1,1504]);
+ const smallGapRun=makeLargeMp4(microGaps);
+ // Zero-mean oscillating jitter (+10ms / -10ms) must not trigger remux.
+ const jitter=[];for(let i=0;i<30;i++)jitter.push([450,1024],[1,1504],[1,544]);
+ // Single-digit-rate sparse drift (< 0.03%) must not trigger remux.
+ const sparseDrift=[[50000,1024],[1,1504],[50000,1024],[1,1504],[50000,1024],[1,1504],[50000,1024],[1,1504],[50000,1024],[1,1504]];
+ (async()=>{
+  const a=await smallGapRun;assert.equal(a.result,true,'Large moov (>12 MiB) with recurring 10ms AAC gaps must enable audio sync');assert.ok(a.bytesRead<4096,'Box-walking skips video stbl without downloading the 16 MiB moov');
+  const b=await makeLargeMp4(jitter);assert.equal(b.result,false,'Zero-mean oscillating audio durations must not trigger audio sync');
+  const c=await makeLargeMp4(sparseDrift);assert.equal(c.result,false,'Negligible drift rate must not trigger audio sync');
+  console.log('PASS: complete-fragment A/V ranges match FFprobe with B-frames/edit lists and non-keyframe seeks; partial payloads, split headers, oversized metadata and large-moov AAC micro-gap detection stay safe');
+ })().catch(err=>{console.error(err);process.exitCode=1;}).finally(()=>{const target=fs.realpathSync(directory);assert.equal(path.dirname(target).toLowerCase(),fs.realpathSync(os.tmpdir()).toLowerCase());assert.ok(path.basename(target).startsWith('MobileTV MP4 timeline '));fs.rmSync(target,{recursive:true,force:true});});
+}catch(err){const target=fs.realpathSync(directory);assert.equal(path.dirname(target).toLowerCase(),fs.realpathSync(os.tmpdir()).toLowerCase());assert.ok(path.basename(target).startsWith('MobileTV MP4 timeline '));fs.rmSync(target,{recursive:true,force:true});throw err;}

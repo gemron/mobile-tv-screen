@@ -117,6 +117,48 @@ class Mp4Timeline {
   }
 }
 
+const MAX_MOOV_BULK = 2 * 1024 * 1024;
+const MAX_MOOV_WALK = 256 * 1024 * 1024;
+const MAX_STTS_BYTES = 4 * 1024 * 1024;
+const MAX_MOOV_REQUESTS = 96;
+const MAX_MOOV_READ_BYTES = 8 * 1024 * 1024;
+
+function aacTimingNeedsSync(scale, descriptions, timing) {
+  if (!scale || descriptions?.length < 16 || descriptions.toString('ascii', 12, 16) !== 'mp4a' || !timing || timing.length < 24) return false;
+  const entries = timing.readUInt32BE(4);
+  if (entries < 2 || entries > 524288 || 8 + entries * 8 > timing.length) return false;
+  // AAC uses a fixed decoded frame cadence. Match that cadence in the sample
+  // table, then count packets whose timestamp interval contains extra silence.
+  const durations = new Map();
+  let frames = 0, ticks = 0, cadence = 0, mostFrames = 0;
+  for (let at = 8; at < 8 + entries * 8; at += 8) {
+    const count = timing.readUInt32BE(at), duration = timing.readUInt32BE(at + 4);
+    if (!count || !duration) return false;
+    const span = count * duration;
+    if (!Number.isSafeInteger(span) || !Number.isSafeInteger(ticks + span)) return false;
+    frames += count;
+    ticks += span;
+    if (ticks / scale > 604800) return false;
+    const matching = (durations.get(duration) || 0) + count;
+    durations.set(duration, matching);
+    if (matching > mostFrames) { cadence = duration; mostFrames = matching; }
+  }
+  if (mostFrames < frames * 0.9 || cadence / scale < 0.008 || cadence / scale > 0.07) return false;
+  let gaps = 0, gapTicks = 0;
+  for (const [duration, count] of durations) {
+    const gap = (duration - cadence) / scale;
+    // Detect recurring short gaps (>= 3 ms, matching aresample min_comp=0.003)
+    // as well as larger holes, because dozens of 5-18 ms gaps per 10 minutes
+    // accumulate seconds of drift in long recordings.
+    if (gap < 0.003 || gap > 0.5) continue;
+    gaps += count;
+    gapTicks += (duration - cadence) * count;
+  }
+  const netDrift = ticks - frames * cadence;
+  const threshold = Math.max(0.15 * scale, 0.0003 * ticks);
+  return gaps >= 2 && gapTicks >= threshold && netDrift >= threshold;
+}
+
 function hasAacClockGaps(movie) {
   let firstAudio;
   boxes(movie, (kind, body) => {
@@ -139,40 +181,102 @@ function hasAacClockGaps(movie) {
     if (handler === 'soun') firstAudio = { scale, descriptions, timing };
   });
   const { scale, descriptions, timing } = firstAudio || {};
-  if (!scale || descriptions?.toString('ascii', 12, 16) !== 'mp4a' || !timing || timing.length < 24) return false;
-  const entries = timing.readUInt32BE(4);
-  if (entries > 65536 || 8 + entries * 8 > timing.length) return false;
-  // AAC uses a fixed decoded frame cadence. Match that cadence in the sample
-  // table, then count packets whose timestamp interval contains extra silence.
-  const durations = new Map();
-  let frames = 0, ticks = 0, cadence = 0, mostFrames = 0;
-  for (let at = 8; at < 8 + entries * 8; at += 8) {
-    const count = timing.readUInt32BE(at), duration = timing.readUInt32BE(at + 4);
-    if (!count || !duration) return false;
-    frames += count;
-    ticks += count * duration;
-    if (!Number.isSafeInteger(ticks) || ticks / scale > 604800) return false;
-    const matching = (durations.get(duration) || 0) + count;
-    durations.set(duration, matching);
-    if (matching > mostFrames) { cadence = duration; mostFrames = matching; }
+  return aacTimingNeedsSync(scale, descriptions, timing);
+}
+
+async function walkLargeMoovAudioSync(readBounded, moovStart, moovEnd) {
+  const nextBox = async (offset, limit) => {
+    if (offset + 8 > limit) return null;
+    const { buffer } = await readBounded(offset, Math.min(16, limit - offset));
+    if (buffer.length < 8) return null;
+    const size32 = buffer.readUInt32BE(0);
+    const header = size32 === 1 ? 16 : 8;
+    if (buffer.length < header) return null;
+    const size = size32 === 1 ? Number(buffer.readBigUInt64BE(8)) : size32 || limit - offset;
+    if (!Number.isSafeInteger(size) || size < header || size > limit - offset) return null;
+    return { kind: buffer.toString('ascii', 4, 8), bodyStart: offset + header, bodySize: size - header, end: offset + size };
+  };
+  for (let at = moovStart; at + 8 <= moovEnd;) {
+    const top = await nextBox(at, moovEnd);
+    if (!top) return false;
+    at = top.end;
+    if (top.kind !== 'trak') continue;
+    let mdia = null;
+    for (let t = top.bodyStart; t + 8 <= top.end;) {
+      const box = await nextBox(t, top.end);
+      if (!box) return false;
+      t = box.end;
+      if (box.kind === 'mdia') { mdia = box; break; }
+    }
+    if (!mdia) continue;
+    let handler = '', scale = 0, minf = null;
+    for (let m = mdia.bodyStart; m + 8 <= mdia.end;) {
+      const box = await nextBox(m, mdia.end);
+      if (!box) return false;
+      m = box.end;
+      if (box.kind === 'hdlr' && box.bodySize >= 12) {
+        const { buffer } = await readBounded(box.bodyStart, Math.min(box.bodySize, 16));
+        if (buffer.length < 12) return false;
+        handler = buffer.toString('ascii', 8, 12);
+        if (handler !== 'soun') break;
+      } else if (box.kind === 'mdhd' && box.bodySize >= 24 && box.bodySize <= 256) {
+        const { buffer } = await readBounded(box.bodyStart, Math.min(box.bodySize, 32));
+        if (buffer.length >= 24) scale = buffer.readUInt32BE(buffer[0] === 1 ? 20 : 12);
+      } else if (box.kind === 'minf') {
+        minf = box;
+      }
+    }
+    if (handler !== 'soun') continue;
+    if (!minf || !scale) return false;
+    let stbl = null;
+    for (let n = minf.bodyStart; n + 8 <= minf.end;) {
+      const box = await nextBox(n, minf.end);
+      if (!box) return false;
+      n = box.end;
+      if (box.kind === 'stbl') { stbl = box; break; }
+    }
+    if (!stbl) return false;
+    let descriptions = null, timing = null;
+    for (let s = stbl.bodyStart; s + 8 <= stbl.end;) {
+      const box = await nextBox(s, stbl.end);
+      if (!box) return false;
+      s = box.end;
+      if (box.kind === 'stsd') {
+        const { buffer } = await readBounded(box.bodyStart, Math.min(box.bodySize, 16));
+        if (buffer.length < 16 || buffer.toString('ascii', 12, 16) !== 'mp4a') return false;
+        descriptions = buffer;
+      } else if (box.kind === 'stts') {
+        if (box.bodySize < 24 || box.bodySize > MAX_STTS_BYTES) return false;
+        const { buffer } = await readBounded(box.bodyStart, box.bodySize);
+        if (buffer.length !== box.bodySize) return false;
+        timing = buffer;
+      }
+      if (descriptions && timing) return aacTimingNeedsSync(scale, descriptions, timing);
+    }
+    return false;
   }
-  if (mostFrames < frames * 0.9 || cadence / scale < 0.008 || cadence / scale > 0.07) return false;
-  let gaps = 0, gapTicks = 0;
-  for (const [duration, count] of durations) {
-    const gap = (duration - cadence) / scale;
-    if (gap < 0.02 || gap > 0.5) continue;
-    gaps += count;
-    gapTicks += (duration - cadence) * count;
-  }
-  return gaps >= 2 && gapTicks >= Math.max(0.15 * scale, 0.002 * ticks);
+  return false;
 }
 
 async function mp4NeedsAudioSync(readRange) {
+  let requests = 0, bytesRead = 0, totalSize = null;
+  const readBounded = async (start, length) => {
+    if (++requests > MAX_MOOV_REQUESTS || length < 0 || bytesRead + length > MAX_MOOV_READ_BYTES) {
+      return { buffer: Buffer.alloc(0), total: 0 };
+    }
+    const result = await readRange(start, length);
+    if (!result?.buffer || (totalSize !== null && result.total !== totalSize)) {
+      return { buffer: Buffer.alloc(0), total: 0 };
+    }
+    totalSize = result.total;
+    bytesRead += result.buffer.length;
+    return result;
+  };
   let offset = 0;
   // MP4 often puts its sample tables after a multi-gigabyte mdat. Jump over
-  // payload boxes and cap the metadata download even for malformed files.
+  // payload boxes and cap metadata downloads even for malformed files.
   for (let box = 0; box < 12; box++) {
-    const { buffer, total } = await readRange(offset, 16);
+    const { buffer, total } = await readBounded(offset, 16);
     if (buffer.length < 8) return false;
     const size32 = buffer.readUInt32BE(0);
     const header = size32 === 1 ? 16 : 8;
@@ -181,9 +285,14 @@ async function mp4NeedsAudioSync(readRange) {
     if (!Number.isSafeInteger(size) || size < header || size > total - offset) return false;
     const kind = buffer.toString('ascii', 4, 8);
     if (kind === 'moov') {
-      if (size <= header || size > 12 * 1024 * 1024) return false;
-      const movie = await readRange(offset + header, size - header);
-      return movie.total === total && movie.buffer.length === size - header && hasAacClockGaps(movie.buffer);
+      if (size <= header || size > MAX_MOOV_WALK) return false;
+      if (size - header <= MAX_MOOV_BULK) {
+        const movie = await readBounded(offset + header, size - header);
+        return movie.total === total && movie.buffer.length === size - header && hasAacClockGaps(movie.buffer);
+      }
+      // Large 4K 60fps MP4s frequently exceed 12 MiB moov because of video stbl;
+      // walk box headers to read only the first audio track's stsd/stts.
+      return walkLargeMoovAudioSync(readBounded, offset + header, offset + size);
     }
     offset += size;
     if (offset + 8 > total) return false;

@@ -160,6 +160,8 @@ class CastStateService extends EventEmitter {
       artwork: metadata.artwork || '',
       mimeType: metadata.mimeType || '',
       isLive: Boolean(metadata.isLive),
+      ...(protocol === 'Library' && metadata.redirects?.length ? { redirects: metadata.redirects } : {}),
+      ...(protocol === 'Music' && metadata.music ? { music: metadata.music } : {}),
       duration: Math.max(0,Number(metadata.duration)||0),
       bilibili: protocol==='BilibiliCast'&&metadata.bilibili?Object.fromEntries(['aid','cid','roomId','contentType','epId','seasonId'].filter(key=>/^\d{1,20}$/.test(String(metadata.bilibili[key]))).map(key=>[key,String(metadata.bilibili[key])])):null,
     };
@@ -177,7 +179,7 @@ class CastStateService extends EventEmitter {
     this.state.updatedAt = Date.now();
     this._anchorTimeMs = performance.now();
 
-    if (url && resolvedType !== 'mirror') {
+    if (url && resolvedType !== 'mirror' && protocol !== 'Music') {
       this._pushHistory({
         url,
         title: this.state.metadata.title,
@@ -204,7 +206,6 @@ class CastStateService extends EventEmitter {
     this._commitPositionAnchor();
     const prev = this.state.status;
     this.state.status = 'PLAYING';
-    this.state.playbackRate = 1;
     this.state.updatedAt = Date.now();
     this._anchorTimeMs = performance.now();
 
@@ -316,6 +317,12 @@ class CastStateService extends EventEmitter {
       this.emit('stateChange', snap);
     }
     return this.getSnapshot();
+  }
+
+  setMusicInfo(url, info) {
+    if (this.state.url !== url || this.state.protocol !== 'Music') return;
+    this.state.metadata.music = { ...this.state.metadata.music, ...info };
+    this.emit('stateChange', this.getSnapshot());
   }
 
   setMediaDuration({ sessionId, duration }) {

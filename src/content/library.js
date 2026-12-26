@@ -2,10 +2,12 @@ const fs = require('fs');
 const path = require('path');
 const { createHash } = require('crypto');
 const { resource } = require('./http');
+const { subscriptionResource } = require('./subscription-resource');
 const { decodeDocument, webUrl, cleanHeaders } = require('./format');
 const { parseLive } = require('./live');
 const catalog = require('./catalog');
 const mediaHeaders = require('../services/mediaHeaders');
+const { traceRedirects, redirectsOf } = require('../services/upstreamError');
 const { DATA_DIR } = require('../utils/paths');
 const castState = require('../services/castState');
 const { SourceBrowser } = require('./browser');
@@ -177,7 +179,7 @@ class Library {
     const url = webUrl(address);
     this.importController?.abort();
     const controller = this.importController = new AbortController();
-    const response = await this.fetchResource(url, { signal: controller.signal });
+    const response = await traceRedirects(() => this.fetchResource(url, { signal: controller.signal }));
     let document;
     const directLive = /^\s*#EXTM3U|#genre#/i.test(response.text);
     if (directLive) document = { lives: [{ name: '直播列表', url: response.url || url }] };
@@ -256,7 +258,7 @@ class Library {
   async loadCache(key, ttl, load, job) {
     const { signal } = job.controller;
     try {
-      const data = await load(signal);
+      const data = await traceRedirects(() => load(signal));
       signal.throwIfAborted(); // Some adapters cannot stop an already-started read.
       this.storeCache(key, ttl, data, job.cloud);
       return data;
@@ -298,7 +300,7 @@ class Library {
     }, /^cloud-/.test(site.adapter || ''), signal);
   }
   detail(key, id, refresh = false, signal) {
-    const site = this.site(key), cacheKey = 'detail:' + JSON.stringify(key) + ':' + id, cloud = /^cloud-/.test(site.adapter || '');
+    const site = this.site(key), cacheKey = 'detail:' + JSON.stringify(key) + ':' + id, cloud = /^cloud-/.test(site.adapter || '') || site.cloudDetail === true;
     if (refresh) {
       if (cloud) this.invalidateCloudCache();
       else this.invalidateCache(name => name === cacheKey);
@@ -318,8 +320,11 @@ class Library {
     const cacheKey = 'live:' + key;
     if (refresh) this.invalidateCache(name => name === cacheKey);
     return this.cached(cacheKey, CHANNEL_TTL, async upstream => {
-      const response = source.channels ? { text: JSON.stringify(source.channels), url: this.config.url } : await this.fetchResource(source.url, { headers: source.headers, signal: upstream });
+      const response = source.channels ? { text: JSON.stringify(source.channels), url: this.config.url } : await subscriptionResource(source.url, { headers: source.headers, signal: upstream }, this.fetchResource);
       const channels = parseLive(response.text, response.url, source.headers);
+      if (!channels.length && /^#EXTM3U\b/i.test(response.text.trim()) && !/^#EXTINF:/mi.test(response.text)) {
+        throw new Error('来源只返回了 M3U 列表头，没有频道。请稍后刷新或切换直播源。');
+      }
       if (!channels.length) throw new Error('直播源未返回可识别频道，支持 M3U、TXT 和 JSON 分组列表');
       return channels;
     }, false, signal);
@@ -396,7 +401,7 @@ class Library {
       resolved = await saveAndResolve();
     } else {
       try {
-        resolved = await wait(catalog.resolve(site, group, episode, this.parsers, parserKey, controller.signal, { quality }));
+        resolved = await traceRedirects(() => wait(catalog.resolve(site, group, episode, this.parsers, parserKey, controller.signal, { quality })));
       } catch (error) {
         if (error.requiresSave && episode.id.startsWith('cloud:')) {
           clearTimeout(timeout);
@@ -410,14 +415,20 @@ class Library {
     if(isCloud && cloudGeneration!==this.cloudGeneration)throw failure('网盘账号状态已变化，请重新播放',409);
     if (controller.signal.aborted || generation !== this.generation || controller !== this.playController || previousSession !== castState.getSnapshot().sessionId) throw failure('已被新的播放操作替代', 409);
     this.trackProgress(castState.getSnapshot());
-    const state = castState.setMedia({ url: mediaHeaders.mediaUrl(resolved.url, resolved.headers, resolved.audioUrl, resolved.mimeType, resolved.playlistContext), protocol: 'Library', mediaType: 'video', metadata: { title: video.title + ' · ' + episode.name, artist: site.name, artwork: video.picture, mimeType: resolved.mimeType, isLive: resolved.isLive }, clientName: '电脑独立点播', autoPlay: true,startPosition:Math.max(0,Math.min(604800,Number(resumePosition)||0)),startPositionUnit:'seconds' });
+    const redirects = [...redirectsOf(video), ...redirectsOf(resolved)];
+    const state = castState.setMedia({ url: mediaHeaders.mediaUrl(resolved.url, resolved.headers, resolved.audioUrl, resolved.mimeType, resolved.playlistContext), protocol: 'Library', mediaType: /^audio\//.test(resolved.mimeType) || ['xs-web-Djuu', 'xs-search-QingtingFM'].includes(site.adapter) ? 'audio' : 'video', metadata: { title: video.title + ' · ' + episode.name, artist: site.name, artwork: video.picture, mimeType: resolved.mimeType, isLive: resolved.isLive, redirects }, clientName: '电脑独立点播', autoPlay: true,startPosition:Math.max(0,Math.min(604800,Number(resumePosition)||0)),startPositionUnit:'seconds' });
     if(cloudLease)this.cloud.cleanup.activate(cloudLease.key,cloudLease.fid,state.sessionId);
     this.subtitles?.setSources(state.sessionId, resolved.subtitles, site.api, resolved.url, resolved.headers);
     const entry = this.collection.record({ kind: 'vod', sourceId: this.sourceId, siteKey, vodId, title: video.title, picture: video.picture, episode: episode.name, lineName: group.name, line: Number(line), index: Number(index), parserKey, quality: resolved.quality, position: state.position, duration: 0 });
     this.playback = { kind: 'vod', sourceId: this.sourceId, historyId: entry.id, siteKey, vodId, title: video.title, line: Number(line), index: Number(index), parserKey, qualities:resolved.qualities,quality:resolved.quality,episodes: group.episodes.map(item => item.name), sessionId: state.sessionId };
     return { state, playback: this.playbackSummary() };
     } catch (error) {
-      if (controller.signal.reason?.name === 'TimeoutError' || !controller.signal.aborted && (error.name === 'AbortError' || error.name === 'TimeoutError' || error.code === 'ETIMEDOUT')) throw failure('片源解析超时，请重试本集或更换线路。', 504);
+      if (controller.signal.reason?.name === 'TimeoutError' || !controller.signal.aborted && (error.name === 'AbortError' || error.name === 'TimeoutError' || error.code === 'ETIMEDOUT')) {
+        const timeoutError = failure('片源解析超时，请重试本集或更换线路。', 504);
+        timeoutError.cause = error;
+        timeoutError.domain = error.domain;
+        throw timeoutError;
+      }
       throw error;
     } finally { cloudLease?.release(); clearTimeout(timeout); signal?.removeEventListener('abort', abort); }
   }

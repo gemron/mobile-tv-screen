@@ -188,6 +188,9 @@ async function createAppServer(options = {}) {
   app.use('/', airplayService.createRouter());
   if (enableTvbox) app.use('/', tvboxService.createRouter());
   const proxyRouter = createProxyRouter({dataDir:options.dataDir || DATA_DIR});
+  const { Music } = require('./services/music');
+  const { musicRouter, stream } = require('./services/music-router');
+  app.get('/api/music/stream/:token', (req, res, next) => stream(music, req, res, next));
   app.use('/api', proxyRouter);
 
   // JSON parser scoped to API routes (after AirPlay raw parsers)
@@ -196,6 +199,8 @@ async function createAppServer(options = {}) {
   app.use('/api/subtitles', require('./services/subtitleRouter').createSubtitleRouter(subtitles));
   const libraryRouter = createLibraryRouter({ dataDir: options.dataDir || DATA_DIR, adFilter: proxyRouter.adFilter, subtitles });
   app.use('/api/library', libraryRouter);
+  const music = new Music(options.dataDir || DATA_DIR, libraryRouter.library, broadcastWs);
+  app.use('/api/music', musicRouter(music));
   const biliConfigFile=path.join(options.dataDir||DATA_DIR,'bilibili-cast.json');let savedBili={};try{savedBili=JSON.parse(fs.readFileSync(biliConfigFile,'utf8'));}catch{}
   let enableBilibili=options.enableBilibiliCast??(process.env.ENABLE_BILIBILI_CAST==='1'||savedBili.enabled===true);
   const bilibiliResolver=options.bilibiliResolveMedia||require('./content/bilibili-cast').createBilibiliResolver({getSite:()=>{const site=libraryRouter.library.sites.find(site=>site.adapter==='bili')||{},cookie=libraryRouter.library.accounts.get('bili').cookie;return {...site,headers:{...site.headers,...(cookie?{cookie}:{})}};}});
@@ -326,6 +331,10 @@ async function createAppServer(options = {}) {
         break;
       case 'play':
         castState.play('Control');
+        break;
+      case 'toggle':
+        if (castState.getSnapshot().status === 'PLAYING') castState.pause('Control');
+        else castState.play('Control');
         break;
       case 'pause':
         castState.pause('Control');
@@ -526,6 +535,10 @@ async function createAppServer(options = {}) {
         return;
       }
 
+      if (msg.type === 'music-failed' && clients.get(ws)?.role === 'tv') {
+        music.playbackFailed(msg.data?.sessionId, msg.data?.position);
+        return;
+      }
       if (msg.type === 'player-telemetry') {
         const data = msg.data || {}, snapshot = castState.getSnapshot();
         if (snapshot.output) return;
@@ -607,7 +620,9 @@ async function createAppServer(options = {}) {
     airplayService,
     tvboxService,
     bilibiliService,
+    music,
     async close() {
+      await music.close();
       await output.close();
       proxyRouter.closeRemuxBuffers();
       await libraryRouter.library.close();

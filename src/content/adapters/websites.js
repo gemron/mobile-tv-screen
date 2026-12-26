@@ -36,26 +36,45 @@ async function page(site,path,signal){
   if(r.userAgent&&!site.fixedUserAgent)site.headers['user-agent']=r.userAgent;
   return {...r,$:loadMarkup(r.text)};
 }
-function cards($,kind){
-  const rows=kind==='newcz'?$('div.mi_ne_kd > ul > li'):kind==='bttwoo'?$('[data-vod-id]'):kind==='nmys'?$('.resize_list li, .swiper-slide, .stui-vodlist__box, .myui-vodlist__box, .hl-vod-list li, .fed-list-item, .module-item, .myui-vodlist li'):$('.stui-vodlist__box, .myui-vodlist__box, .hl-vod-list li, .fed-list-item, .module-item, .myui-vodlist li');
+function cards($,kind,keyword){
+  const common = '.stui-vodlist__box, .myui-vodlist__box, .hl-vod-list li, .fed-list-item, .module-item, .myui-vodlist li';
+  const selectors = {
+    newcz: 'div.mi_ne_kd > ul > li',
+    bttwoo: keyword ? '[data-vod-id], main .grid .group:has(a[href*="/play/"])' : '[data-vod-id]',
+    nmys: '.resize_list li, .swiper-slide, .searchMain .ulPicTxt > li, ' + common,
+  };
+  const rows = $(selectors[kind] || common);
   const result=[];
   rows.slice(0,300).each((_,e)=>{const row=$(e),a=row.find('h3 a,h4 a,h2 a,a[title]').first().length?row.find('h3 a,h4 a,h2 a,a[title]').first():row.find('a[href]').first();const img=row.find('img').first(),id=a.attr('href');
-    const name=trim(a.attr('title')||a.find('h3').text()||row.find('h3,h4,h2,p').first().text()||img.attr('alt'));
+    const name=trim(a.attr('title')||a.find('h3').text()||row.find('.sTit').first().text()||row.find('h3,h4,h2,p').first().text()||img.attr('alt'));
     if(id&&name)result.push({vod_id:id,vod_name:name,vod_pic:img.attr('data-echo')||img.attr('data-original')||img.attr('data-src')||img.attr('src')||a.attr('data-original'),vod_remarks:trim(row.find('.pic-text,.qb,.hdtag,.text-right,.sStyle,.sDes').first().text())});
   });
   return [...new Map(result.map(r=>[r.vod_id,r])).values()];
 }
 async function list(site,{id='',page:pg=1,keyword='',filters={}}={},signal){
   let path=site.api;
-  if(site.adapter==='newcz')path=keyword?'/?s='+encodeURIComponent(keyword):id?'/'+id.replace(/^\/+|\/+$/g,'')+'/page/'+pg+'/':path;
+  if(site.adapter==='newcz'){
+    const search = site.searchForm || (new URL(site.api).hostname === 'www.4kcz.com' ? '/nimasile?q=' : '/?s=');
+    path = keyword ? search + encodeURIComponent(keyword) : id ? '/' + id.replace(/^\/+|\/+$/g, '') + '/page/' + pg + '/' : path;
+  }
   if(site.adapter==='bttwoo')path=keyword?'/search?q='+encodeURIComponent(keyword)+'&page='+pg:id?'/filter?classify='+encodeURIComponent(id)+'&page='+pg:path;
   if(site.adapter==='libvio')path=keyword?'/search/-------------.html?wd='+encodeURIComponent(keyword):id?`/show/${encodeURIComponent(id)}--------${pg}---.html`:path;
   if(site.adapter==='nmys')path=keyword?'/index.php?m=vod-search&wd='+encodeURIComponent(keyword):id?`/index.php?m=vod-list-id-${encodeURIComponent(id)}-pg-${pg}-order--by-${encodeURIComponent(filters.by||'')}-class--year-${encodeURIComponent(filters.year||'')}-letter--area-${encodeURIComponent(filters.area||'')}-lang-.html`:path;
   const {$,url,text:htmlText}=await page(site,path,signal);
-  if(site.adapter==='nmys'&&keyword&&/缺少文件/.test(htmlText||'')){
-    return {class:[],list:[],page:pg,pagecount:1,total:0,notice:'糯米当前暂不支持站内搜索，请按分类浏览或勾选“全站搜索”。'};
+  if (site.adapter === 'newcz') {
+    const form = $('form.w-search-form[action]').first();
+    const name = form.find('input[name="q"],input[name="s"]').first().attr('name');
+    if (name) {
+      try {
+        const action = new URL(form.attr('action'), url);
+        if (action.origin === new URL(site.api).origin && !action.pathname.startsWith('//')) site.searchForm = action.pathname + '?' + name + '=';
+      } catch {}
+    }
   }
-  const items=cards($,site.adapter),classes=[];
+  if(site.adapter==='nmys'&&keyword&&/缺少文件/.test(htmlText||'')){
+    return {class:[],list:[],page:pg,pagecount:1,total:0,notice:'糯米未能生成本次搜索结果，请换个关键词、按分类浏览或勾选“全站搜索”。'};
+  }
+  const items=cards($,site.adapter,keyword),classes=[];
   if(site.adapter==='bttwoo')classes.push(...[['1','电影'],['2','电视剧'],['3','动漫']].map(([type_id,type_name])=>({type_id,type_name})));
   else if(!id&&!keyword)$('ul.stui-header__menu a,.nav-menu a,.navlist a,.nav a,header a').each((_,el)=>{const a=$(el),name=trim(a.text()),href=a.attr('href')||'';if(!/^(电影|电视剧|剧集|动漫|番剧|综艺|国产剧|美剧|韩剧|日韩|欧美|纪录片)$/.test(name))return;
     let value;

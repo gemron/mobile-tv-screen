@@ -99,8 +99,14 @@ jobs:
           } else {
             ./scripts/prepare-build-tools.ps1
           }
+      - name: Verify Windows mpv and build the Go media proxy
+        shell: powershell
+        run: ./scripts/prepare-player-tools.ps1
+      - run: npm run test:desktop
       - run: npm test
       - run: npm run build:win
+        env:
+          MOBILETV_REQUIRE_NATIVE: '1'
       - run: npm run build:installer
       - run: npm run test:release -- --zip
       - run: npm run test:installer

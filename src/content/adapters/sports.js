@@ -2,7 +2,9 @@ const crypto = require('crypto');
 const { resource, postResource } = require('../http');
 const { json, cleanHeaders, webUrl } = require('../format');
 const { schedule, sortEvents } = require('../schedule');
-const definitions = { LiveGz: 'https://api.5h5hbfhh.com/', Doubao: 'https://www.doubaozhibo.com/' };
+const xixi = require('./xixi-sports');
+const definitions = { LiveGz: 'https://api.5h5hbfhh.com/', Doubao: xixi.home };
+const modern = site => site.plugin === 'Doubao' && new URL(site.api).origin === new URL(xixi.home).origin;
 function describe(raw) {
   const plugin = /^csp_(\w+?)(?:Guard)?$/.exec(raw.api)?.[1]; if (!definitions[plugin]) return null;
   return { plugin, adapter: 'sports-' + plugin, api: raw.ext?.siteUrl || definitions[plugin], supported: true, implementation: 'node-' + plugin.toLowerCase(), headers: cleanHeaders({ 'user-agent': 'okhttp/3.12.0', 'client-version': '3.0.4.0', ...raw.header, ...raw.headers }) };
@@ -24,6 +26,7 @@ async function db(site, path, signal) {
 const encoded = data => 'sports:' + Buffer.from(JSON.stringify(data)).toString('base64url');
 const unpack = value => json(Buffer.from(value.slice(7), 'base64url').toString());
 async function list(site, { id = '', page = 1, keyword = '' } = {}, signal) {
+  if (modern(site)) return xixi.list(site, { id, page, keyword }, signal);
   if (site.plugin === 'LiveGz') {
     const classes = [['0-0-0', '全部赛事'], ['0-0-1', '足球'], ['0-0-2', '篮球']].map(([type_id, type_name]) => ({ type_id, type_name }));
     const [hot = '0', tag = '0', type = '0'] = (id || '0-0-0').split('-');
@@ -47,6 +50,7 @@ function signals(value) {
   }; visit(value, 0); return found;
 }
 async function detail(site, id, signal) {
+  if (modern(site) && !id.startsWith('sports:')) return xixi.detail(site, id, signal);
   if (site.plugin === 'LiveGz') {
     const [mid, match_id, ball_type] = id.split('-'), row = await gz(site, '/gz/live/detail', { ball_type, match_id, mid }, signal);
     const lines = (row.live_line || []).map(v => ({ name: v.name || '直播', episodes: [{ name: '播放', id: v.m3u8 }] }));
@@ -58,6 +62,7 @@ async function detail(site, id, signal) {
   return { vod_id: id, vod_name: row.title || [row.schedule?.home || row.home, row.schedule?.away || row.away].filter(Boolean).join(' VS '), lines: [{ name: '赛事线路', episodes }] };
 }
 async function resolve(site, episode, signal) {
+  if (modern(site) && typeof episode.isLive === 'boolean') return xixi.resolve(site, episode, signal);
   if (episode.id.startsWith('signal:')) {
     const data = await db(site, '/api/v1/public/signals/' + encodeURIComponent(episode.id.slice(7)) + '/play', signal);
     if (!data.playable || !data.url) throw new Error(data.message || '当前直播线路不可播放'); return { url: data.url, parse: 0, isLive: true, header: site.headers };

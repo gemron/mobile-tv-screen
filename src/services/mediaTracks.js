@@ -19,10 +19,15 @@ function isQuarkOriginal(address) {
   }
 }
 
-function childOutput(executable, args, { signal, maxBytes = 128 * 1024 } = {}) {
+function childOutput(executable, args, { signal, maxBytes = 128 * 1024, input } = {}) {
   return new Promise((resolve, reject) => {
     signal?.throwIfAborted();
-    const child = spawn(executable, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(executable, args, { windowsHide: true, stdio: [input ? 'pipe' : 'ignore', 'pipe', 'pipe'] });
+    if (input) {
+      // ffprobe can exit before it consumes all of a partial file.
+      child.stdin.on('error', () => {});
+      child.stdin.end(input);
+    }
     let chunks = [], length = 0, errors = '', done = false;
     const finish = (error, value) => { if (done) return; done = true; signal?.removeEventListener('abort', abort); error ? reject(error) : resolve(value); };
     const abort = () => { child.kill(); finish(signal.reason || new DOMException('Cancelled', 'AbortError')); };

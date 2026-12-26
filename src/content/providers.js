@@ -17,7 +17,15 @@ const xsWeb = require('./adapters/xs-web');
 const xsDrama = require('./adapters/xs-drama');
 const xsApi = require('./adapters/xs-api');
 const xsRule = require('./adapters/xs-rule');
-const modules = [bili,apps,websites,platforms,protectedApps,cloud,extras,audiobooks,sports,discovery,legacy,mdd,xsSearch,xsApps,xsWeb,xsDrama,xsApi,xsRule,html];
+const modules = [
+  bili, apps, websites, platforms, protectedApps, cloud, extras, audiobooks, sports, discovery, legacy, mdd,
+  xsSearch, require('./adapters/gugu'), xsApps, xsWeb, xsDrama, xsApi, xsRule,
+  require('./adapters/hanquan'),
+  require('./adapters/wasu'),
+  require('./adapters/hongguo'),
+  require('./adapters/piandi'),
+  html,
+];
 const handlers = new Map();
 function provider(site) { const handler = handlers.get(site.adapter); if (!handler) throw new Error('站点适配器尚未注册，请重新导入配置'); return handler; }
 module.exports = {

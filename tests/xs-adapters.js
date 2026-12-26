@@ -66,6 +66,15 @@ async function run(){
     const drama=site({api:'csp_AppDrama',ext:{host:base,publicKey,dataKey:key,dataIv:key,version:'3.0.1',pkg:'fixture',appName:'fixture'}});drama.material={get:async()=>({fields:{c:key}})};
     assert.equal((await catalog.home(drama)).list[0].title,'Drama 影片');const d=await catalog.detail(drama,'7');assert.equal(d.lines[0].name,'专线');
     assert.equal((await require('../src/content/providers').resolve(drama,d.lines[0].episodes[0])).url,base+'/movie.mp4');
+    const handshakeCount = () => requests.filter(path => path === '/api/v5/find/app/zone').length;
+    assert.equal(handshakeCount(), 1);
+    for (const decrypt of ['0', 0]) {
+      const fixed = site({ api: 'csp_AppDrama', ext: { ...drama.extension, decrypt } });
+      fixed.material = drama.material;
+      assert.equal((await catalog.home(fixed)).list[0].title, 'Drama 影片');
+      assert.equal((await catalog.detail(fixed, '7')).lines[0].name, '专线');
+      assert.equal(handshakeCount(), 1, 'Static-key sites must use the declared public key directly');
+    }
     const search=site({api:'csp_Jike',ext:{siteUrl:base}});assert.equal((await catalog.home(search)).list[0].title,'分享影片');
     const pan=site({api:'csp_PanWebShare',ext:{site:[base]}});pan.cloud={};assert.equal((await catalog.home(pan)).list[0].title,'网盘影片');
     const rules=site({api:'csp_XBPQ',ext:base+'/rule.json'});assert.equal((await catalog.home(rules)).list[0].title,'规则影片');assert.equal((await catalog.detail(rules,base+'/detail/7')).lines[0].episodes[0].id,base+'/movie.mp4');

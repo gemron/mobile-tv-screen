@@ -132,6 +132,34 @@
   font-size: var(--subtitle-size, 26px);
   text-shadow: 0 1px 2px #000, 1px 0 #000, -1px 0 #000, 0 -1px #000;
 }
+.mpv-subtitle-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+  pointer-events: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding: 8% 5% 12%;
+  text-align: center;
+}
+.mpv-subtitle-overlay[data-position="top"] { justify-content: flex-start; padding-top: 8%; padding-bottom: 8%; }
+.mpv-subtitle-overlay[data-position="middle"] { justify-content: center; padding-top: 8%; padding-bottom: 8%; }
+.mpv-subtitle-overlay:empty, html:not(.mpv-active) .mpv-subtitle-overlay { display: none; }
+.mpv-subtitle-line {
+  display: inline-block;
+  max-width: 90%;
+  padding: 2px .35em;
+  border-radius: 4px;
+  color: #fff;
+  background-color: var(--subtitle-background, transparent);
+  font-family: var(--subtitle-font, "Segoe UI", "Microsoft YaHei", sans-serif);
+  font-size: var(--subtitle-size, 26px);
+  line-height: 1.35;
+  white-space: pre-wrap;
+  text-shadow: 0 1px 2px #000, 1px 0 #000, -1px 0 #000, 0 -1px #000;
+}
 @keyframes subtitle-spin { to { transform: rotate(360deg); } }
 @media (max-width: 480px) {
   .subtitle-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 24px); padding: 14px; }

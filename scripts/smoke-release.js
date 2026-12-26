@@ -63,6 +63,15 @@ async function main() {
   }
   console.log(`PASS: ${compared} shipped source, asset and documentation files match the release checkout`);
   assert.equal(execFileSync(path.join(release, 'runtime', 'node.exe'), ['--version'], { encoding: 'utf8', windowsHide: true }).trim(), latest.node);
+  const checkLX = [
+    "const {runScript}=require('./src/services/lx/runtime')",
+    "const script=\"lx.on('request', e => e.info.type);lx.send('inited',{sources:{wy:{actions:['musicUrl'],qualitys:['flac']}}})\"",
+    "runScript(script,{action:'musicUrl',source:'wy',info:{type:'flac'}}).then(v=>require('node:assert/strict').equal(v,'flac'))",
+  ].join(';');
+  execFileSync(path.join(release, 'runtime', 'node.exe'), ['-e', checkLX], {
+    cwd: path.join(release, 'app'), env: { ...process.env, NODE_PATH: '' }, windowsHide: true, timeout: 15000,
+  });
+  console.log('PASS: packaged LX worker loads its own QuickJS WASM runtime and resolves an offline fixture');
   const ffmpeg=path.join(release,'tools','ffmpeg.exe'), ffOptions={encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe'],env:{...process.env,PATH:path.join(process.env.WINDIR,'System32')}};
   assert.match(execFileSync(ffmpeg, ['-version'], ffOptions), /ffmpeg version/);
   assert.match(execFileSync(path.join(release, 'tools', 'ffprobe.exe'), ['-version'], ffOptions), /ffprobe version/);
@@ -103,7 +112,7 @@ async function main() {
   console.log('PASS: compiled launcher starts bundled Node, with an independent user data directory');
   execFileSync(executable, args, { env, cwd: sandbox, windowsHide: true, timeout: 10000 });
   assert.equal(child.exitCode, null, 'Duplicate launch keeps the original instance alive');
-  for (const file of ['/', '/mobile.html', '/css/style.css', '/css/mobile.css', '/css/library.css', '/css/subtitles.css', '/js/tv.js', '/js/ui.js', '/js/mobile.js', '/js/artwork.js', '/js/danmaku.js', '/js/subtitles.js', '/js/media-tracks.js', '/js/player-controls.js', '/js/skip-segments.js', '/js/library.js', '/icons.svg', '/favicon.svg', '/vendor/hls/hls.min.js', '/vendor/mpegts/mpegts.js']) {
+  for (const file of ['/', '/mobile.html', '/css/style.css', '/css/mobile.css', '/css/library.css', '/css/music.css', '/css/subtitles.css', '/js/tv.js', '/js/ui.js', '/js/mobile.js', '/js/music.js', '/js/artwork.js', '/js/danmaku.js', '/js/subtitles.js', '/js/media-tracks.js', '/js/player-controls.js', '/js/skip-segments.js', '/js/library.js', '/icons.svg', '/favicon.svg', '/vendor/hls/hls.min.js', '/vendor/mpegts/mpegts.js']) {
     const response = await request(file);
     assert.ok((await response.arrayBuffer()).byteLength > 0, file);
   }
@@ -137,8 +146,14 @@ async function main() {
   const cacheHit = await request(proxyRoute('release-cache.ts'));
   assert.equal(cacheHit.headers.get('x-media-cache'), 'HIT');
   assert.deepEqual(Buffer.from(await cacheHit.arrayBuffer()), cachedSegment);
-  const cacheStats = (await (await request('/api/status')).json()).mediaCache;
-  assert.equal(cacheStats.maxBytes, 64 * 1024 * 1024);
+  let cacheStats;
+  await until(async () => {
+    cacheStats = (await (await request('/api/status')).json()).mediaCache;
+    return cacheStats.hits > 0;
+  }, 5000);
+  const goCache = cacheHit.headers.get('x-media-proxy') === 'go-sidecar';
+  assert.equal(cacheStats.engine === 'go-sidecar', goCache);
+  assert.equal(cacheStats.maxBytes, (goCache ? 128 : 64) * 1024 * 1024);
   assert.ok(cacheStats.hits > 0 && cacheStats.bytes <= cacheStats.maxBytes);
   console.log('PASS: packaged HLS segment cache returns identical bytes and respects its capacity');
   const sample = await request('/api/sample-video.mp4', { headers: { Range: 'bytes=0-1023' } });
@@ -224,6 +239,20 @@ async function main() {
     console.log('PASS: packaged settings show the launcher version and Windows update mode');
     const playing = (await request('/api/cast/test', { method: 'POST' })).ok;
     assert.ok(playing);
+    if (buildInfo.mpv && env.MOBILETV_MPV !== '0') {
+      await until(() => evaluate('MobileTVMpvPlaying() && document.documentElement.classList.contains("mpv-surface-ready") && MobileTVPlaybackPosition() > 0.5'));
+      assert.equal(await evaluate('typeof require'), 'undefined');
+      await evaluate('playerOptions.querySelector("summary").click()');
+      assert.ok(await evaluate('playerDetail.offsetWidth && playerDetail.querySelector(":checked").value === "original"'));
+      await evaluate('playerDetail.querySelector("[value=sharp]").click()');
+      await until(() => evaluate('!playerDetail.disabled && MobileTVPlaybackControls.getDetail()'));
+      await evaluate('playerDetail.querySelector("[value=original]").click()');
+      await until(() => evaluate('!playerDetail.disabled && !MobileTVPlaybackControls.getDetail()'));
+      console.log('PASS: packaged mpv plays the sample, starts at original detail and accepts both settings');
+      // Exercise the Chromium engine and remux controls in the same executable.
+      await evaluate('selectStreamMode.value="transcode";selectStreamMode.dispatchEvent(new Event("change"));btnClosePlayerOptions.click()');
+      await until(() => evaluate('!MobileTVMpvActive() && MobileTVActiveStreamMode()==="transcode"'));
+    }
     let mediaState;
     await until(async () => {
       mediaState = await evaluate('({width:tvVideo.videoWidth,time:tvVideo.currentTime,frames:tvVideo.getVideoPlaybackQuality().totalVideoFrames,paused:tvVideo.paused,sandboxed:typeof require === "undefined",source:tvVideo.currentSrc,readyState:tvVideo.readyState,error:tvVideo.error?.message})');
@@ -232,10 +261,36 @@ async function main() {
     console.log('PASS: packaged sandboxed Electron window decodes and plays local video');
     const beforeSync = await evaluate('window.MobileTVPlaybackPosition()');
     assert.equal(await evaluate('document.getElementById("btnResyncVideo").hidden'), false);
+    await evaluate('window.qaSyncSeek=false;tvVideo.addEventListener("seeked",()=>{window.qaSyncSeek=true},{once:true})');
     await evaluate('document.getElementById("btnResyncVideo").click()');
-    await until(() => evaluate('tvVideo.currentSrc.includes("syncAudio=1") && tvVideo.videoWidth > 0 && tvVideo.currentTime > 0.1 && !tvVideo.paused'));
+    // Compatible mode already calibrates timestamps on entry. A second click
+    // flushes the decoder with a 150 ms backstep instead of reloading the URL.
+    await until(() => evaluate(`(tvVideo.currentSrc.includes("syncAudio=1") ||
+      performance.getEntriesByType("resource").some(r => r.name.includes("/api/transcode?") && new URL(r.name).searchParams.get("syncAudio")==="1"))
+      && (!${Boolean(buildInfo.mpv && env.MOBILETV_MPV !== '0')} || window.qaSyncSeek)
+      && tvVideo.videoWidth > 0 && tvVideo.currentTime > 0.1 && !tvVideo.paused && !tvVideo.seeking
+      && MobileTVPlaybackPosition() > ${beforeSync}`), 3500);
     assert.ok(await evaluate('window.MobileTVPlaybackPosition()') >= beforeSync - 0.05, 'Audio calibration preserves the playback position');
     console.log('PASS: packaged playback settings restart compatible playback with audio timestamp calibration');
+
+    // Exercise the phone's upload route with a silent high-resolution sample.
+    // Keep PATH isolated so metadata probing can only use the bundled tools.
+    const song = path.join(sandbox, '原音.flac');
+    execFileSync(ffmpeg, ['-v', 'error', '-f', 'lavfi', '-i', 'anullsrc=r=96000:cl=stereo',
+      '-t', '15', '-c:a', 'flac', '-sample_fmt', 's32', '-bits_per_raw_sample', '24', song], ffOptions);
+    const bytes = fs.readFileSync(song), upload = new FormData();
+    upload.append('file', new Blob([bytes], { type: 'audio/flac' }), path.basename(song));
+    const { firstId } = await (await request('/api/music/upload', { method: 'POST', body: upload })).json();
+    assert.ok(firstId);
+    await request('/api/music/play', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sourceId: 'local', id: firstId }) });
+    const music = (await (await request('/api/status')).json()).state;
+    assert.equal(music.protocol, 'Music');
+    assert.equal(music.metadata.music.sampleRate, 96000);
+    assert.equal(music.metadata.music.bitDepth, 24);
+    assert.ok(bytes.equals(Buffer.from(await (await request(music.url)).arrayBuffer())), 'FLAC stream preserves original bytes');
+    await until(() => evaluate('window.MobileTVPlayerState()?.protocol === "Music" && tvVideo.currentSrc.includes("/api/music/stream/") && tvVideo.currentTime > 0.3 && !tvVideo.paused && !tvVideo.error'));
+    console.log('PASS: packaged music uploads, probes and plays byte-identical 24-bit / 96 kHz FLAC');
   } finally { inspect.close(); }
   execFileSync(executable, ['--quit', '--port', String(port)], { env, windowsHide: true, cwd: sandbox, timeout: 10000 });
   await until(async () => child.exitCode !== null, 10000);

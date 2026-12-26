@@ -2,12 +2,14 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const state = { config: null, mode: 'cast', site: '', category: '', keyword: '', filters: {}, filterDefinitions: {}, page: 1, pages: 1, detail: null, line: 0, channels: [], channelLimit: 300, liveSource: '', playback: null, request: 0, fetching: null };
-  const toast = message => window.MobileTVUI?.toast(message);
+  const toast = (message, error) => window.MobileTVUI?.toast(message, error?.domain || error?.redirects?.length ? error : undefined);
   const node = (tag, className, value) => { const element = document.createElement(tag); if (className) element.className = className; if (value != null) element.textContent = value; return element; };
   const option = (value, label, disabled = false) => { const element = node('option', '', label); element.value = value; element.disabled = disabled; return element; };
   const artworkUrl = value => window.MobileTVArtwork.url(value, location.href);
-  const status = (message, error = false) => {
+  const status = (message, error = false, details) => {
     $('libraryStatus').textContent = message;
+    state.statusDetails = error ? details : undefined;
+    if (error) $('libraryStatus').append(window.MobileTVUI.errorActions(message, details));
     $('libraryStatus').classList.toggle('error', error);
     $('libraryApiSearch').hidden = !error || !state.verifyUrl || state.mode !== 'vod';
     $('libraryVerify').hidden = !error || !state.verifyUrl;
@@ -17,6 +19,7 @@
   state.playerVisible = document.body.classList.contains('casting-active');
   function browseViewport() {
     if (state.mode === 'cast') return $('standbyView');
+    if (state.mode === 'music') return $('musicView');
     if (state.shelf !== 'browse') return $('libraryCollectionScroll');
     return $(state.mode === 'live' ? 'libraryChannelScroll' : 'libraryResultsScroll');
   }
@@ -27,7 +30,8 @@
       channelId: focus?.closest?.('.live-channel-row')?.dataset.channel,
       search: $('librarySearch').value, all: $('librarySearchAll').checked,
       liveSearch: $('libraryLiveSearch').value, liveGroup: $('libraryLiveGroup').value,
-      status: $('libraryStatus').textContent, statusError: $('libraryStatus').classList.contains('error') };
+      status: $('libraryStatus').firstChild?.textContent || '', statusError: $('libraryStatus').classList.contains('error'),
+      details: state.statusDetails };
   }
   async function restoreBrowseView(view, epoch) {
     const current = () => !state.playerVisible && state.viewEpoch === epoch;
@@ -46,10 +50,12 @@
     $('librarySite').value = state.site; $('libraryLiveSource').value = state.liveSource;
     $('librarySearch').value = view.search; $('librarySearchAll').checked = view.all;
     $('libraryLiveSearch').value = view.liveSearch; $('libraryLiveGroup').value = view.liveGroup;
-    $('standbyView').hidden = state.mode !== 'cast'; $('libraryView').hidden = state.mode === 'cast';
-    window.MobileTVUI?.updateTitle?.({ section: ({ cast: '投屏', vod: '影视片库', live: '直播电视' })[state.mode] });
+    $('standbyView').hidden = state.mode !== 'cast'; $('libraryView').hidden = state.mode === 'cast' || state.mode === 'music';
+    $('musicView').hidden = state.mode !== 'music';
+    if (state.mode === 'music') window.MobileTVMusic?.open();
+    window.MobileTVUI?.updateTitle?.({ section: ({ cast: '投屏', vod: '影视片库', live: '直播电视', music: '音乐' })[state.mode] });
     for (const button of document.querySelectorAll('[data-library-nav]')) { const active = button.dataset.libraryNav === state.mode; button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active)); }
-    renderShelf(); syncSearchUi(); status(view.status, view.statusError);
+    renderShelf(); syncSearchUi(); status(view.status, view.statusError, view.details);
     if (state.shelf !== 'browse') refreshCollection().catch(error => toast(error.message));
     requestAnimationFrame(() => {
       if (!current()) return;
@@ -73,7 +79,14 @@
     const response = await fetch('/api/library' + route, { ...(body === undefined ? {} : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }), signal });
     const result = await response.json();
     signal?.throwIfAborted();
-    if (!response.ok) { if(result.code==='SOURCE_REGION_BLOCKED') state.verifyUrl='';else if(result.verifyUrl&&!route.startsWith('/accounts')) state.verifyUrl=result.verifyUrl; throw Object.assign(new Error(result.error || '操作失败，请重试'),{code:result.code,verifyUrl:result.verifyUrl,requiresSave:result.requiresSave,saveFile:result.saveFile,capacityLimited:result.capacityLimited}); }
+    if (!response.ok) {
+      if (result.code === 'SOURCE_REGION_BLOCKED') state.verifyUrl = '';
+      else if (result.verifyUrl && !route.startsWith('/accounts')) state.verifyUrl = result.verifyUrl;
+      throw Object.assign(new Error(result.error || '操作失败，请重试'), {
+        code: result.code, domain: result.domain, redirects: result.redirects, verifyUrl: result.verifyUrl, requiresSave: result.requiresSave,
+        saveFile: result.saveFile, capacityLimited: result.capacityLimited,
+      });
+    }
     return result;
   }
   function begin() {
@@ -124,7 +137,7 @@
   function report(error) {
     if (error.name === 'AbortError') return;
     if (!error.verifyUrl) state.verifyUrl = '';
-    status(error.message, true);
+    status(error.message, true, error);
   }
   function placeholder(message) { $('libraryResults').classList.remove('is-schedule'); $('libraryScheduleFilters').hidden = true; $('libraryResults').replaceChildren(node('div', 'library-empty', message)); $('libraryPager').hidden = true; }
   function subscriptionPrompt(container, live = false) {
@@ -182,13 +195,15 @@
   function setMode(mode) {
     if (state.mode !== mode) begin();
     state.mode = mode;
-    window.MobileTVUI?.updateTitle?.({ section: ({ cast: '投屏', vod: '影视片库', live: '直播电视' })[mode] || 'MobileTV' });
-    $('standbyView').hidden = mode !== 'cast'; $('libraryView').hidden = mode === 'cast';
+    window.MobileTVUI?.updateTitle?.({ section: ({ cast: '投屏', vod: '影视片库', live: '直播电视', music: '音乐' })[mode] || 'MobileTV' });
+    $('standbyView').hidden = mode !== 'cast'; $('libraryView').hidden = mode === 'cast' || mode === 'music';
+    $('musicView').hidden = mode !== 'music';
+    if (mode === 'music') window.MobileTVMusic?.open();
     $('libraryVod').hidden = mode !== 'vod'; $('libraryLive').hidden = mode !== 'live';
     for (const button of document.querySelectorAll('[data-library-nav]')) { const active = button.dataset.libraryNav === mode; button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active)); }
     try { localStorage.setItem('mobiletv-section', mode); } catch {}
     state.shelf = 'browse'; renderShelf();
-    if (mode === 'cast') return;
+    if (mode === 'cast' || mode === 'music') return;
     $('libraryTitle').textContent = mode === 'live' ? '直播电视' : '影视片库';
     if (mode === 'live') loadChannels();
     else loadHome();
@@ -250,10 +265,15 @@
       $('librarySavedSource').value = state.config?.sourceId || '';
       feedback.classList.add('error');
       feedback.textContent = error.message;
+      if (error.domain) feedback.append(window.MobileTVUI.errorActions(error.message, error));
       if (!dialog.open) {
         status(error.message);
+        if (error.domain) {
+          state.statusDetails = error;
+          $('libraryStatus').append(window.MobileTVUI.errorActions(error.message, error));
+        }
         $('libraryStatus').classList.add('error');
-        if (state.mode === 'cast') toast(error.message);
+        if (state.mode === 'cast') toast(error.message, error);
       }
     } finally {
       if (selecting) $('libraryView').inert = false;
@@ -268,9 +288,7 @@
     state.channels = [];
     state.category = state.keyword = state.verifyUrl = state.drawerSource = '';
     state.filters = {};
-    state.searchData = null;
-    state.searchSourceTab = 'top1';
-    $('librarySearchSources').hidden = true;
+    resetSearchView();
     $('librarySearch').value = $('libraryLiveSearch').value = $('librarySourceName').value = '';
     $('libraryCategories').replaceChildren();
     $('libraryFilters').hidden = $('libraryScheduleFilters').hidden = $('libraryPager').hidden = true;
@@ -408,7 +426,16 @@
     const retained=new Set();
     if (data.list.length) container.querySelectorAll('.library-empty').forEach(element => element.remove());
     let before=container.firstElementChild;
-    if (!data.list.length && (!append || data.done)) {const message=data.done ? '没有找到片源，可稍后重新搜索或试试其他推荐。' : data.notice || '没有找到影片，换个关键词或分类试试。';if(matches)container.replaceChildren(node('div','library-empty',message));else placeholder(message);}
+    if (!data.list.length && (!append || data.done)) {
+      let message = data.notice || '没有找到影片，换个关键词或分类试试。';
+      if (data.done) {
+        message = data.errors?.length && data.errors.length === data.sources
+          ? '所有片源均请求失败，请稍后重新搜索。'
+          : '没有找到片源，可稍后重新搜索或试试其他推荐。';
+      }
+      if (matches) container.replaceChildren(node('div', 'library-empty', message));
+      else placeholder(message);
+    }
     else for (const video of data.list) {
       const key = JSON.stringify([video.siteKey || state.site, video.id]);
       retained.add(key);
@@ -483,7 +510,7 @@
           const line = event.split('\n').find(value => value.startsWith('data: '));
           if (!line || !current()) continue;
           const data = JSON.parse(line.slice(6));
-          if (data.error) throw new Error(data.error);
+          if (data.error) throw Object.assign(new Error(data.error), { domain: data.domain, redirects: data.redirects });
           if (!signal.aborted) render(data);
           complete = Boolean(data.done);
         }
@@ -499,7 +526,46 @@
     const count=$('libraryMatchesResults').querySelectorAll('.vod-card').length;$('libraryMatchesStatus').textContent=`已停止搜索 · ${count} 个片源结果`;$('libraryMatchesRetry').hidden=false;
     if(!count)$('libraryMatchesResults').replaceChildren(node('div','library-empty','搜索已停止，可重新搜索，或关闭后查看其他推荐。'));
   }
+  function resetSearchView(matches = false) {
+    if (matches) {
+      state.matchData = null;
+      state.matchSourceTab = 'top1';
+    } else {
+      state.searchData = null;
+      state.searchSourceTab = 'top1';
+    }
+    const tabs = $(matches ? 'libraryMatchesSources' : 'librarySearchSources');
+    tabs.hidden = true;
+    tabs.replaceChildren();
+    $(matches ? 'libraryMatchesErrors' : 'librarySearchErrors')?.remove();
+  }
+
+  function renderSearchErrors(data, matches) {
+    const errors = data.errors || [];
+    if (!errors.length) return;
+    const id = matches ? 'libraryMatchesErrors' : 'librarySearchErrors';
+    let panel = $(id);
+    if (!panel) {
+      panel = node('details', 'search-errors');
+      panel.id = id;
+      panel.append(node('summary'), node('ul'));
+      $(matches ? 'libraryMatchesResults' : 'libraryResults').before(panel);
+    }
+    panel.firstElementChild.textContent = errors.length + ' 个片源搜索失败';
+    const list = panel.lastElementChild;
+    // Progress snapshots append failures. Preserve focus and the expanded state.
+    for (const item of errors.slice(list.childElementCount)) {
+      const row = node('li');
+      const source = item.name || item.siteKey;
+      row.append(node('strong', '', source), node('span', '', item.error),
+        window.MobileTVUI.errorActions(item.error, item, source));
+      list.append(row);
+    }
+    if (data.done && !data.list.length) panel.open = true;
+  }
+
   function applyMultiSourceView(data, matches = false) {
+    renderSearchErrors(data, matches);
     if (matches) state.matchData = data; else state.searchData = data;
     const rawList = Array.isArray(data.list) ? data.list : [];
     const groupMap = new Map();
@@ -558,7 +624,7 @@
   async function openMatches(video,trigger=state.matchTrigger) {
     if (!$('libraryMatches').open) state.matchView = captureBrowseView(trigger);
     state.matchSearch?.controller.abort();state.matchVideo=video;state.matchTrigger=trigger;
-    state.matchData = null; state.matchSourceTab = 'top1'; $('libraryMatchesSources').hidden = true; $('libraryMatchesSources').replaceChildren();
+    resetSearchView(true);
     const request=state.matchSearch={controller:new AbortController()},dialog=$('libraryMatches'),current=()=>state.matchSearch===request&&dialog.open&&!request.controller.signal.aborted;
     $('libraryMatchesTitle').textContent=video.searchTitle+(video.scope==='api'?' · 点播接口':' · 片源');$('libraryMatchesResults').replaceChildren(node('div','library-empty','正在查找可播放片源…'));
     $('libraryMatchesStatus').classList.remove('error');$('libraryMatchesStatus').textContent='多片源并发搜索中，有结果后即可选择。';$('libraryMatchesCancel').hidden=false;$('libraryMatchesRetry').hidden=true;dialog.setAttribute('aria-busy','true');if(!dialog.open)dialog.showModal();
@@ -566,14 +632,22 @@
       applyMultiSourceView(data,true);
       if (video.scope==='api' && data.done && !data.sources) $('libraryMatchesStatus').textContent='当前订阅没有可搜索的点播接口。';
     },video.scope);}
-    catch(error){if(current()&&error.name!=='AbortError'){$('libraryMatchesStatus').textContent=error.message;$('libraryMatchesStatus').classList.add('error');if(!$('libraryMatchesResults').querySelector('.vod-card'))$('libraryMatchesResults').replaceChildren(node('div','library-empty','暂未取得片源，可重新搜索或关闭后查看其他推荐。'));}}
+    catch (error) {
+      if (current() && error.name !== 'AbortError') {
+        const panel = $('libraryMatchesStatus');
+        panel.textContent = error.message;
+        panel.classList.add('error');
+        panel.append(window.MobileTVUI.errorActions(error.message, error));
+        if (!$('libraryMatchesResults').querySelector('.vod-card')) $('libraryMatchesResults').replaceChildren(node('div','library-empty','暂未取得片源，可重新搜索或关闭后查看其他推荐。'));
+      }
+    }
     finally{if(state.matchSearch===request){dialog.setAttribute('aria-busy','false');$('libraryMatchesCancel').hidden=true;$('libraryMatchesRetry').hidden=false;}}
   }
   async function searchSources(title) {
     title = String(title || '').trim(); if (!title) { $('librarySearch').focus(); return; }
     const request = begin(); state.keyword = title; state.category = ''; state.filters = {};
     $('libraryResultsScroll').scrollTop = 0;
-    state.searchData = null; state.searchSourceTab = 'top1'; $('librarySearchSources').hidden = true; $('librarySearchSources').replaceChildren();
+    resetSearchView();
     $('librarySearch').value = title; $('librarySearchAll').checked = true; $('libraryFilters').hidden = true;
     syncSearchUi();
     placeholder('正在并发搜索多个片源…'); status('正在并发搜索片源，按片源聚合首条结果，也可按片源分开查看。'); $('libraryCancelSearch').hidden = false;
@@ -590,10 +664,7 @@
   async function loadHome(refresh = false) {
     state.keyword = state.category = '';
     state.page = 1;
-    state.searchData = null;
-    state.searchSourceTab = 'top1';
-    $('librarySearchSources').hidden = true;
-    $('librarySearchSources').replaceChildren();
+    resetSearchView();
     $('libraryCategories').replaceChildren();
     state.filterDefinitions = {};
     state.filters = {};
@@ -624,11 +695,8 @@
   }
 
   async function loadList(page, refresh = false) {
-    state.searchData = null;
-    state.searchSourceTab = 'top1';
+    resetSearchView();
     state.page = page;
-    $('librarySearchSources').hidden = true;
-    $('librarySearchSources').replaceChildren();
     syncSearchUi();
     const request = startBrowse(state.keyword ? '正在搜索当前片源…' : '正在读取列表…');
     $('libraryCancelSearch').hidden = !state.keyword;
@@ -638,7 +706,7 @@
       if (request.id === state.request) renderVideos(data);
     } catch (error) {
       if (request.id !== state.request || error.name === 'AbortError') return;
-      placeholder('列表加载失败，可重试或选择其他片源。');
+      placeholder(state.keyword ? '搜索失败，可重试或选择其他片源。' : '列表加载失败，可重试或选择其他片源。');
       report(error);
     } finally {
       if (request.id === state.request) {
@@ -670,7 +738,12 @@
       const isMatch=Boolean(video.schedule);$('libraryDetail').classList.toggle('is-match',isMatch);
       if(video.schedule?.teams?.length===2){const container=$('libraryMatchTeams');container.hidden=false;video.schedule.teams.forEach((team,i)=>{if(i)container.append(node('span','match-versus','VS'));container.append(teamCard(team));});$('libraryDetailPicture').hidden=true;}
       const providers = { quark: '夸克', uc: 'UC', ali: '阿里', baidu: '百度' };
-      $('libraryLines').replaceChildren(...video.lines.map((line, index) => option(index, (providers[line.provider] ? providers[line.provider] + ' · ' : '') + line.name + (line.notice && !line.episodes.length ? ' · 待验证' : ` · ${line.episodes.length} ${isMatch?'条':'集'}`))));
+      $('libraryLines').replaceChildren(...video.lines.map((line, index) => {
+        const labels = [providers[line.provider], line.name];
+        if (line.notice && !line.episodes.length) labels.push(/已失效|文件不存在/.test(line.notice) ? '已失效' : '待验证');
+        else if (!/\d+\s*\/\s*\d+\s*[集期]/.test(line.name)) labels.push(line.episodes.length + (isMatch ? ' 条' : ' 集'));
+        return option(index, labels.filter(Boolean).join(' · '));
+      }));
       $('libraryLines').value=String(state.line);
       $('libraryDetailFavorite').hidden = Boolean(video.searchTitle); updateFavoriteButtons(); renderEpisodes();status(isMatch?'选择一条直播线路；不可用时可尝试其他线路。':'选择剧集开始播放');
     } catch (error) {
@@ -688,12 +761,31 @@
           }
         }
         const retry=node('button','btn','重试读取选集');retry.type='button';retry.addEventListener('click',()=>showDetail(id,true,title,site));$('libraryDetailStatus').append(retry);
+        $('libraryDetailStatus').append(window.MobileTVUI.errorActions(error.message, error));
       }
     } finally {if(state.detailRequest===request.id){state.detailRequest=null;detailLoading(false);}}
   }
   function verificationButton(container, url, label='打开登录 / 验证页面') {
     const button = node('button', 'btn', label); button.type = 'button';
     button.addEventListener('click', async () => { try { await api('/browser/open', { siteKey: state.detailSite || state.site, verifyUrl: url }); toast('在已打开的官方页面完成操作后重试。'); } catch(error) { toast(error.message); } });
+    container.append(button);
+  }
+  function officialPageButton(container, episode) {
+    const button = node('button', 'btn', '打开官方播放页');
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      if (state.episodeRequest) {
+        cancelEpisodeRequest();
+        $('libraryDetailStatus').classList.remove('is-resolving');
+        $('libraryDetailStatus').replaceChildren();
+      }
+      button.disabled = true;
+      try {
+        await api('/browser/open', { siteKey: state.detailSite || state.site, verifyUrl: episode.id });
+        toast('已在站点浏览器打开官方播放页');
+      } catch (error) { toast(error.message); }
+      finally { button.disabled = false; }
+    });
     container.append(button);
   }
   function renderEpisodes() {
@@ -706,7 +798,7 @@
       const line = state.detail?.lines[state.line];
       if (line?.notice) {
         const panel=node('div','library-verification');panel.append(node('p', 'field-hint', line.notice));
-        if(line.verifyUrl)verificationButton(panel,line.verifyUrl);
+        if(line.verifyUrl)verificationButton(panel,line.verifyUrl,/已失效|文件不存在/.test(line.notice)?'查看原分享':undefined);
         const retry=node('button','btn','重新读取线路');retry.type='button';retry.addEventListener('click',()=>showDetail(state.detail.id,true));panel.append(retry);$('libraryEpisodes').append(panel);
       } else if (state.detail?.searchTitle) {
         const button=node('button','btn btn-primary','查找片源');button.type='button';
@@ -723,6 +815,7 @@
       if (state.playback?.vodId === state.detail.id && state.playback?.line === state.line && state.playback?.index === index) { button.classList.add('active'); button.setAttribute('aria-current', 'true'); }
       button.addEventListener('click', () => playEpisode(index, button)); $('libraryEpisodes').append(button);
     }
+    if (episodes.length === 1 && episodes[0].officialPage) officialPageButton($('libraryEpisodes'), episodes[0]);
   }
   async function playEpisode(index, button, saveToDrive=false) {
     cancelEpisodeRequest();
@@ -735,6 +828,7 @@
     button.disabled = true;
     const panel=$('libraryDetailStatus'), spinner=node('span','detail-spinner'), text=node('span','',`正在解析播放地址… ${episode?.name || ''}`), cancel=node('button','btn','取消');
     panel.classList.add('is-resolving'); panel.replaceChildren(spinner,text,cancel); cancel.type='button';
+    if (episode.officialPage && detail.lines[state.line].episodes.length > 1) officialPageButton(panel, episode);
     cancel.addEventListener('click',()=>{if(current()){cancelEpisodeRequest();panel.classList.remove('is-resolving');panel.textContent='已取消解析，可重新选择剧集。';}});
     attempt.timer=setInterval(()=>{if(current())text.textContent=`正在解析播放地址… ${episode?.name || ''} · 已等待 ${Math.floor((Date.now()-attempt.started)/1000)} 秒`;},1000);
     attempt.timeout=setTimeout(()=>{attempt.timedOut=true;attempt.controller.abort();},45000);
@@ -745,17 +839,22 @@
     }
     catch (error) {
       if(!current())return;
-      panel.classList.remove('is-resolving');panel.textContent=attempt.timedOut?'解析等待超时，请重试或更换线路。':error.message;
+      const message = attempt.timedOut ? '解析等待超时，请重试或更换线路。' : error.message;
+      panel.classList.remove('is-resolving');
+      panel.textContent = message;
       if(error.requiresSave){
         const file=error.saveFile||{},size=file.size>0?'（约 '+(file.size/1024**3).toFixed(1)+' GiB）':'';
         const temporary=file.cleanupMode&&file.cleanupMode!=='off',rule=({both:'播完／换集后或空间不足时自动清理',space:'空间不足时自动清理',playback:'播完／换集后自动清理'})[file.cleanupMode]||'文件保留在你的网盘中';
         panel.append(node('span','field-hint','仅转存这一集到'+(temporary?'MobileTV 临时播放目录':'夸克网盘根目录')+'：'+(file.name||episode.name)+size+'。'+rule+'。'));
         const save=node('button','btn btn-primary','保存这一集并播放');save.type='button';save.addEventListener('click',()=>{if(selected())playEpisode(index,save,true);});panel.append(save);
       }
-      if(error.verifyUrl)verificationButton(panel,error.verifyUrl,error.requiresSave?'打开官方分享页':'打开登录 / 验证页面');
+      if (episode.officialPage) {
+        if (detail.lines[state.line].episodes.length > 1) officialPageButton(panel, episode);
+      } else if(error.verifyUrl)verificationButton(panel,error.verifyUrl,error.requiresSave?'打开官方分享页':'打开登录 / 验证页面');
       if(error.capacityLimited){const clean=node('button','btn','清理转存并重试');clean.type='button';clean.addEventListener('click',async()=>{clean.disabled=true;try{const result=await api('/quark/cleanup',{});if(!selected())return;if(result.removed>0){toast(`已清理 ${result.removed} 集，正在重试`);playEpisode(index,clean,saveToDrive);}else toast(result.message||'没有可清理的转存剧集；正在播放的文件会保留。');}catch(e){toast(e.message);}finally{clean.disabled=false;}});panel.append(clean);}
       if(!error.requiresSave){const retry=node('button','btn',detail.schedule?'重试线路':'重试本集');retry.type='button';retry.addEventListener('click',()=>{if(selected())playEpisode(index,retry,saveToDrive);});panel.append(retry);}
       if(detail.schedule){const refresh=node('button','btn','刷新赛事线路');refresh.type='button';refresh.addEventListener('click',()=>{if(selected())showDetail(detail.id,true,detail.title);});panel.append(refresh);}
+      if (!error.requiresSave) panel.append(window.MobileTVUI.errorActions(message, error));
     }
     finally { clearInterval(attempt.timer);clearTimeout(attempt.timeout);if(state.episodeRequest===attempt)state.episodeRequest=null;if(state.episodeRequest?.button!==button)button.disabled=false; }
   }
@@ -825,7 +924,7 @@
     clearTimeout(state.digitTimer); state.channelDigits = '';
     if (button) button.disabled = true; status('正在连接频道…');
     try { const result = await api('/live/play', { sourceKey: state.liveSource, channelId, line }); state.playback = result.playback; updateControls(); showChannelOsd(); renderDrawer(); refreshCollection().catch(() => {}); }
-    catch (error) { state.launchView = null; report(error); toast(error.message); }
+    catch (error) { state.launchView = null; report(error); toast(error.message, state.playerVisible && error); }
     finally { if (button) button.disabled = false; }
   }
 
@@ -882,14 +981,14 @@
     clearTimeout(state.digitTimer); state.channelDigits = '';
     const playback = currentPlayback(); if (!playback) return;
     try { const result = await api('/next', { direction, sessionId: playback.sessionId }); state.playback = result.playback; updateControls(); showChannelOsd(); renderDrawer(); refreshCollection().catch(() => {});return true; }
-    catch (error) { if (!automatic || !/边界/.test(error.message)) toast(error.message);return false; }
+    catch (error) { if (!automatic || !/边界/.test(error.message)) toast(error.message, error); return false; }
   }
 
   function navigateTo(mode) {
     setMode(mode);
     $('libraryView').scrollTop = 0;
     browseViewport().scrollTop = 0;
-    $(mode === 'cast' ? 'castTitle' : 'libraryTitle').focus({ preventScroll: true });
+    $(mode === 'cast' ? 'castTitle' : mode === 'music' ? 'musicTitle' : 'libraryTitle').focus({ preventScroll: true });
   }
   for (const button of document.querySelectorAll('[data-library-nav]')) {
     button.addEventListener('click', () => navigateTo(button.dataset.libraryNav));
@@ -904,7 +1003,7 @@
     if (event.defaultPrevented || event.key !== '/' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
         state.mode === 'cast' || state.playerVisible || document.querySelector('dialog[open], #logDrawer.open') ||
         event.target.closest?.('input, select, textarea, [contenteditable]')) return;
-    const search = state.shelf !== 'browse' ? $('libraryCollectionSearch') : $(state.mode === 'live' ? 'libraryLiveSearch' : 'librarySearch');
+    const search = state.mode === 'music' ? $('musicSearch') : state.shelf !== 'browse' ? $('libraryCollectionSearch') : $(state.mode === 'live' ? 'libraryLiveSearch' : 'librarySearch');
     const target = search.getClientRects().length ? search : browseViewport().querySelector('.subscription-entry input');
     if (!target) return;
     event.preventDefault();
@@ -1053,7 +1152,21 @@
   $('libraryLiveGroup').addEventListener('change', () => { state.channelLimit = 300; renderChannels(); }); $('libraryLiveSearch').addEventListener('input', () => { state.channelLimit = 300; renderChannels(); });
   $('libraryMoreChannels').addEventListener('click', () => { state.channelLimit += 300; renderChannels(); });
   $('libraryPlayerPrevious').addEventListener('click', () => next(-1)); $('libraryPlayerNext').addEventListener('click', () => next(1));
-  $('libraryQuality').addEventListener('change',async event=>{const current=currentPlayback();if(!current||current.kind!=='vod')return;event.target.disabled=true;try{const result=await api('/play',{...current,quality:Number(event.target.value),resumePosition:window.MobileTVPlayerState()?.position||0,sessionId:current.sessionId});state.playback=result.playback;updateControls();}catch(error){toast(error.message);updateControls();}finally{event.target.disabled=false;}});
+  $('libraryQuality').addEventListener('change', async event => {
+    const current = currentPlayback();
+    if (!current || current.kind !== 'vod') return;
+    event.target.disabled = true;
+    try {
+      const result = await api('/play', { ...current, quality: Number(event.target.value),
+        resumePosition: window.MobileTVPlayerState()?.position || 0, sessionId: current.sessionId });
+      state.playback = result.playback;
+    } catch (error) {
+      toast(error.message, error);
+    } finally {
+      updateControls();
+      event.target.disabled = false;
+    }
+  });
   $('libraryChooseEpisode').addEventListener('click', () => { const current = currentPlayback(); if (!current || current.kind !== 'vod') return; showDetail(current.vodId,false,current.title,current.siteKey); });
   $('librarySwitchLine').addEventListener('click', () => { const current = currentPlayback(); if (!current || current.kind !== 'live') return; const channel = current.channels.find(value => value.id === current.channelId); state.liveSource = current.sourceKey; playChannel(current.channelId, (current.channelLine + 1) % channel.lines); });
   try { $('libraryAutoNext').checked = localStorage.getItem('mobiletv-auto-next') !== 'off'; } catch {}
@@ -1064,6 +1177,7 @@
         current.episodes.length > 1 && $('libraryAutoNext').checked) next(1, true);
   }
   $('tvVideo').addEventListener('ended', () => { if (!window.MobileTVPlayerState?.()?.output) playNextOnEnd(); });
+  window.addEventListener('mobiletv-media-ended', () => { if (!window.MobileTVPlayerState?.()?.output) playNextOnEnd(); });
   window.addEventListener('mobiletv-output-ended', playNextOnEnd);
   setInterval(updateControls, 800);
   document.addEventListener('keydown', event => {
@@ -1089,7 +1203,7 @@
       if (state.config || state.changingSubscription) return;
       renderConfig(config);
       // Browsing can start as soon as configuration arrives, independently of history and playback.
-      if (state.request === 0) setMode(['cast', 'vod', 'live'].includes(mode) ? mode : 'cast');
+      if (state.request === 0) setMode(['cast', 'vod', 'live', 'music'].includes(mode) ? mode : 'cast');
       else if (state.shelf === 'browse') setMode(state.mode);
     } catch (error) {
       status(error.message, true);

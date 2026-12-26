@@ -1,10 +1,11 @@
 'use strict';
 
-const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, dialog, shell, ipcMain, screen } = require('electron');
 const { execFileSync, fork, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { releaseTarget } = require('./release-target');
+const { MpvHost } = require('./mpv');
 
 function doubleClickInterval() {
   if (process.platform === 'win32') {
@@ -40,20 +41,153 @@ function launch() {
   if (quit) { app.exit(1); return; }
 
   let win, tray, receiver, ready = false, closing = false;
-  let updater, nextExecutable;
+  let updater, nextExecutable, pipSavedBounds = null;
+  const mpv = new MpvHost({
+    install, root, port, data,
+    onEvent: event => {
+      if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+        try { win.webContents.send('mobiletv:mpv-event', event); } catch { /* Window closing */ }
+      }
+    },
+  });
   const icon = nativeImage.createFromPath(path.join(root, 'desktop', 'icon.png'));
 
   function isWindowRequest(event) {
-    return win && event.sender === win.webContents && event.senderFrame &&
-      event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.split('#')[0] === origin + '/';
+    return Boolean(win && !win.isDestroyed() && event.sender === win.webContents && event.senderFrame &&
+      event.senderFrame === win.webContents.mainFrame && event.senderFrame.url.split('#')[0] === origin + '/');
   }
+
+  let choosingMusic = false, musicRequest = 0;
+
+  function importMusic(child, filePaths) {
+    const id = ++musicRequest;
+    return new Promise(resolve => {
+      const finish = result => {
+        clearTimeout(timer);
+        child.off('message', onMessage);
+        child.off('disconnect', offline);
+        child.off('exit', offline);
+        resolve(result);
+      };
+      const offline = () => finish({ error: '接收服务已断开，请重新打开 MobileTV' });
+      const onMessage = result => {
+        if (result?.type === 'music:imported' && result.id === id) finish(result.data);
+      };
+      const timer = setTimeout(() => finish({ error: '导入超时，请刷新音乐库查看结果' }), 60000);
+      child.on('message', onMessage);
+      child.once('disconnect', offline);
+      child.once('exit', offline);
+      try {
+        child.send({ type: 'music:import', id, filePaths }, error => { if (error) offline(); });
+      } catch { offline(); }
+    });
+  }
+
+  ipcMain.handle('mobiletv:choose-music', async (event, mode) => {
+    if (closing || !isWindowRequest(event) || !['files', 'folder'].includes(mode)) return { error: '无效的选曲请求' };
+    // A separately launched HTTP server has no private parent/child channel.
+    // Let the page use a browser file picker without exposing local paths.
+    if (!receiver) return { fallback: true };
+    if (choosingMusic) return { error: '请先完成当前导入' };
+    choosingMusic = true;
+    try {
+      const folder = mode === 'folder';
+      const { canceled, filePaths } = await dialog.showOpenDialog(win, folder ? {
+        title: '选择音乐文件夹', properties: ['openDirectory'],
+      } : {
+        title: '选择本地音乐', properties: ['openFile', 'multiSelections'],
+        filters: [{ name: '音频文件', extensions: ['mp3', 'flac', 'wav', 'aac', 'm4a', 'alac', 'ogg', 'oga', 'opus', 'webm', 'weba', 'wma', 'aif', 'aiff', 'ape', 'mka'] }],
+      });
+      if (canceled || !filePaths.length || closing || !isWindowRequest(event)) return { canceled: true };
+      if (!receiver?.connected) return { error: '接收服务已断开，请重新打开 MobileTV' };
+      return await importMusic(receiver, filePaths);
+    } catch {
+      return { error: '无法选择音乐，请重试' };
+    } finally {
+      choosingMusic = false;
+    }
+  });
 
   if (useWindowControls) {
     ipcMain.on('mobiletv:window-controls-theme', (event, dark) => {
       if (typeof dark !== 'boolean' || !isWindowRequest(event)) return;
-      win.setTitleBarOverlay({ symbolColor: dark ? '#edf6ff' : '#0c213c' });
+      // Custom HTML window controls adapt via CSS theme attributes.
+    });
+    ipcMain.on('mobiletv:window-control', (event, action) => {
+      if (closing || !win || win.isDestroyed() || !isWindowRequest(event)) return;
+      if (action === 'minimize') win.minimize();
+      else if (action === 'maximize') {
+        if (win.isMaximized()) win.unmaximize();
+        else win.maximize();
+      } else if (action === 'close') win.close();
     });
   }
+  const mpvAllowedCmds = new Set(['seek', 'stop', 'set_property', 'loadfile']);
+  const mpvAllowedProps = new Set(['pause', 'volume', 'mute', 'speed', 'video-rotate', 'panscan', 'keepaspect', 'aid', 'sid']);
+  ipcMain.handle('mobiletv:mpv-load', (event, url, options) => {
+    if (closing || !isWindowRequest(event) || !mpv.available() || typeof url !== 'string') return { error: 'unavailable' };
+    try {
+      const parsed = new URL(url, origin + '/');
+      if (!['http:', 'https:'].includes(parsed.protocol)) return { error: 'invalid-url' };
+      return mpv.load(parsed.href, options && typeof options === 'object' ? {
+        start: Number(options.start) || 0, pause: Boolean(options.pause), detail: options.detail === true,
+      } : {});
+    } catch { return { error: 'invalid-url' }; }
+  });
+  ipcMain.handle('mobiletv:mpv-detail', (event, enabled) => {
+    if (closing || !isWindowRequest(event) || typeof enabled !== 'boolean') return false;
+    return mpv.setDetail(enabled);
+  });
+  ipcMain.handle('mobiletv:mpv-command', (event, args) => {
+    if (closing || !isWindowRequest(event) || !mpv.available() || !Array.isArray(args) || !args.length) return { error: 'invalid' };
+    const [cmd, prop] = args;
+    if (!mpvAllowedCmds.has(cmd)) return { error: 'disallowed' };
+    if (cmd === 'set_property' && !mpvAllowedProps.has(String(prop))) return { error: 'disallowed-prop' };
+    if (cmd === 'stop') return mpv.stop();
+    return mpv.command(...args);
+  });
+  ipcMain.handle('mobiletv:mpv-active', (event, visible) => {
+    if (closing || !isWindowRequest(event) || !mpv.available()) return false;
+    mpv.setActive(Boolean(visible));
+    return true;
+  });
+  ipcMain.handle('mobiletv:mpv-screenshot', async event => {
+    if (closing || !isWindowRequest(event) || !mpv.available()) return { error: 'unavailable' };
+    return mpv.screenshot();
+  });
+  ipcMain.handle('mobiletv:window-pip', (event, desired) => {
+    if (closing || !win || win.isDestroyed() || !isWindowRequest(event)) return { active: false };
+    if (typeof desired === 'boolean' && desired === Boolean(pipSavedBounds)) return { active: desired };
+    if (pipSavedBounds) {
+      const prev = pipSavedBounds;
+      pipSavedBounds = null;
+      win.setAlwaysOnTop(false);
+      if (win.isMaximized()) win.unmaximize();
+      win.setBounds(prev.bounds);
+      if (prev.maximized) win.maximize();
+      mpv.scheduleSync(true);
+      setTimeout(() => mpv.scheduleSync(true), 80);
+      return { active: false };
+    }
+    if (win.isFullScreen()) win.setFullScreen(false);
+    const maximized = win.isMaximized();
+    pipSavedBounds = { maximized, bounds: maximized ? win.getNormalBounds() : win.getBounds() };
+    if (maximized) win.unmaximize();
+    const display = screen.getDisplayMatching(win.getBounds());
+    const area = display.workArea;
+    const width = Math.min(560, Math.max(360, Math.round(area.width * 0.32)));
+    const height = Math.round(width * 9 / 16);
+    win.setBounds({
+      x: area.x + area.width - width - 24,
+      y: area.y + area.height - height - 24,
+      width,
+      height,
+    });
+    win.setAlwaysOnTop(true, 'floating');
+    mpv.scheduleSync(true);
+    setTimeout(() => mpv.scheduleSync(true), 80);
+    return { active: true };
+  });
   if (target) {
     ipcMain.handle('mobiletv:updates', (event, action) => {
       if (closing || !isWindowRequest(event) || !['status', 'check', 'download', 'apply', 'notes'].includes(action)) return;
@@ -65,7 +199,9 @@ function launch() {
           target,
           directory: path.join(data, 'updates'),
           onChange: state => {
-            if (win && !win.webContents.isDestroyed()) win.webContents.send('mobiletv:updates-state', state);
+            if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
+              try { win.webContents.send('mobiletv:updates-state', state); } catch { /* Window closing */ }
+            }
           },
         });
       }
@@ -121,19 +257,33 @@ function launch() {
       win.show(); win.focus();
       return;
     }
+    const useTransparent = useWindowControls && mpv.available();
     win = new BrowserWindow({
       title: 'MobileTV', icon, width: 1280, height: 820, show: false,
-      ...(useWindowControls ? {
-        titleBarStyle: 'hidden',
-        titleBarOverlay: { color: '#00000000', symbolColor: '#0c213c', height: 52 },
-      } : {}),
+      ...(useTransparent ? { transparent: true, backgroundColor: '#00000000' } : {}),
+      ...(useWindowControls ? { titleBarStyle: 'hidden' } : {}),
       webPreferences: {
         sandbox: true, contextIsolation: true, nodeIntegration: false,
         preload: path.join(root, 'desktop', 'preload.js'),
-        additionalArguments: ['--mobiletv-double-click-ms=' + doubleClickInterval()],
+        additionalArguments: [
+          '--mobiletv-double-click-ms=' + doubleClickInterval(),
+          ...(useWindowControls ? ['--mobiletv-window-controls=1'] : []),
+          ...(mpv.available() ? ['--mobiletv-mpv=1'] : []),
+        ],
       },
     });
     const window = win;
+    if (useWindowControls) {
+      const sendMaximized = () => {
+        if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+          window.webContents.send('mobiletv:window-maximized', window.isMaximized());
+        }
+      };
+      window.on('maximize', sendMaximized);
+      window.on('unmaximize', sendMaximized);
+      window.webContents.on('did-finish-load', sendMaximized);
+    }
+    if (mpv.available()) mpv.attachWindow(window);
     window.removeMenu();
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     const restrictNavigation = (event, destination) => {
@@ -146,7 +296,17 @@ function launch() {
         ['fullscreen', 'clipboard-sanitized-write'].includes(permission));
     });
     window.once('ready-to-show', () => window.show());
-    window.on('closed', () => { win = null; });
+    window.on('close', () => {
+      pipSavedBounds = null;
+      mpv.stop().catch(() => {});
+      mpv.detachWindow();
+    });
+    window.on('closed', () => {
+      pipSavedBounds = null;
+      mpv.setActive(false);
+      mpv.detachWindow();
+      if (win === window) win = null;
+    });
     window.loadURL(origin + '/').catch(error => { if (!closing && !window.isDestroyed()) fail(error); });
   }
 
@@ -213,6 +373,7 @@ function launch() {
   app.on('window-all-closed', () => { /* The tray keeps receiving casts. */ });
   app.on('before-quit', event => {
     closing = true;
+    mpv.close();
     if (receiver) {
       event.preventDefault();
       if (receiver.connected) receiver.disconnect();

@@ -23,6 +23,48 @@ html:has(> .tv-workspace) { overflow: hidden; }
 [data-window-controls] .tv-workspace {
   --caption-buttons-width: calc(100vw - env(titlebar-area-width, 100vw) - env(titlebar-area-x, 0px));
 }
+[data-custom-window-controls] .tv-workspace {
+  --caption-buttons-width: 138px;
+}
+.window-controls { display: none; }
+[data-custom-window-controls] .window-controls {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 95;
+  display: flex;
+  height: 44px;
+  app-region: no-drag;
+}
+.window-control-btn {
+  width: 46px;
+  height: 100%;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: #0c213c;
+  display: grid;
+  place-items: center;
+  cursor: default;
+  transition: background-color .12s ease, color .12s ease;
+}
+.window-control-btn svg {
+  width: 11px;
+  height: 11px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.15;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.window-control-btn:hover { background: rgba(12, 33, 60, 0.08); }
+.window-control-btn:active { background: rgba(12, 33, 60, 0.14); }
+:is(html[data-theme="dark"], body.casting-active) .window-control-btn { color: #edf6ff; }
+:is(html[data-theme="dark"], body.casting-active) .window-control-btn:hover { background: rgba(255, 255, 255, 0.12); }
+:is(html[data-theme="dark"], body.casting-active) .window-control-btn:active { background: rgba(255, 255, 255, 0.2); }
+.window-control-btn.is-close:hover { background: #c42b1c; color: #fff; }
+.window-control-btn.is-close:active { background: #a82417; color: #fff; }
+html:fullscreen .window-controls { display: none !important; }
 [data-window-controls] .tv-workspace .topbar {
   padding-inline-end: calc(var(--caption-buttons-width) + 12px);
   app-region: drag;
@@ -348,9 +390,13 @@ html:has(> .tv-workspace) { overflow: hidden; }
   cursor: default;
   app-region: drag;
 }
+[data-custom-window-controls] .player-stage.hud-hidden .player-window-drag {
+  left: 0;
+  width: calc(100% - var(--caption-buttons-width));
+}
 [data-window-controls] .player-stage:is(:not(.hud-hidden), :has(.player-top-hud :focus-visible)) .player-top-hud { app-region: drag; }
 [data-window-controls] .player-stage:is(:not(.hud-hidden), :has(.player-top-hud :focus-visible)) .player-top-hud :is(button, input, select, label) { app-region: no-drag; }
-[data-window-controls]:has(dialog[open], #logDrawer.open, .live-channel-drawer:not([hidden])) .player-stage :is(.player-window-drag, .player-top-hud) { app-region: no-drag; }
+[data-window-controls]:has(dialog[open], #logDrawer.open, .live-channel-drawer:not([hidden]), .player-options[open], .player-rate[open]) .player-stage :is(.player-window-drag, .player-top-hud) { app-region: no-drag; }
 .tv-workspace .hud-title { font-size: clamp(17px, 2.25vw, 27px); font-weight: 700; text-shadow: 0 1px 6px rgba(0, 0, 0, 0.6); }
 .tv-workspace .hud-subtitle { text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55); }
 .tv-workspace .player-bottom-hud {
@@ -503,6 +549,31 @@ html:has(> .tv-workspace) { overflow: hidden; }
   .tv-workspace .controls-group .btn { padding-inline: 6px; }
   .tv-workspace .controls-group #volumeSlider { width: 38px; }
   .tv-workspace .app-nav .icon { display: none; }
+}
+@media (max-height: 350px) {
+  [data-window-controls] .tv-workspace:not(.remote-output) .player-top-hud {
+    align-items: center; padding: 5px 10px; gap: 4px;
+  }
+  [data-custom-window-controls]:not(:fullscreen) .tv-workspace:not(.remote-output) .player-header-actions .player-stop {
+    margin-inline-end: var(--caption-buttons-width);
+  }
+  .tv-workspace:not(.remote-output) .player-stage .hud-subtitle { display: none; }
+  .tv-workspace:not(.remote-output) .player-stage .hud-title { font-size: 14px; }
+  .tv-workspace:not(.remote-output) .player-top-hud :is(.player-stop, #btnOutput) {
+    min-height: 34px; height: 34px; padding: 4px 7px; font-size: 11px;
+  }
+  .tv-workspace:not(.remote-output) .player-header-actions .library-player-tools {
+    flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; scrollbar-width: thin;
+  }
+  .tv-workspace:not(.remote-output) .library-player-tools > * { flex: none; }
+  .tv-workspace:not(.remote-output) .player-bottom-hud { padding-block: 4px 6px; gap: 0; }
+  .tv-workspace:not(.remote-output) .controls-row { row-gap: 4px; }
+  .tv-workspace:not(.remote-output) .controls-group > .btn,
+  .tv-workspace:not(.remote-output) .controls-group > details > summary { min-height: 34px; height: 34px; padding-block: 4px; }
+  .player-rate-panel { position: fixed; bottom: 48px; right: 10px; left: auto; width: min(310px, 100vw - 20px); padding: 7px; background: #102038; }
+  .player-rate-panel p { display: none; }
+  .player-rate-panel #playerRateMenu { grid-template-columns: repeat(4,1fr); }
+  #playerRateMenu button { min-height: 32px; padding: 4px 2px; }
 }
 @media (prefers-reduced-motion: reduce) {
   .tv-workspace .vod-artwork, .tv-workspace .player-bottom-hud, .tv-workspace .player-top-hud { transition: none; }

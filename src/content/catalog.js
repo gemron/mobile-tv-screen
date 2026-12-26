@@ -1,7 +1,9 @@
 const { resource, postResource } = require('./http');
+const { websiteResource } = require('./website-resource');
 const { json, webUrl, decodeFtyExtension, cleanHeaders } = require('./format');
 const htmlSites = require('./providers');
 const playback = require('./playback');
+const { withUpstream, responseReason } = require('../services/upstreamError');
 
 let xmlParser;
 const array = value => value == null ? [] : Array.isArray(value) ? value : [value];
@@ -30,10 +32,25 @@ function describeSite(raw, base, index) {
       site.implementation = 'node-fty-t4';
     }
     if (![0, 1, 4].includes(site.type)) {
-      site.reason = /^csp_AiDj/.test(endpoint) ? 'AI剧的原生设备注册、请求签名与加密媒体链路仍待移植' : /\.js(?:[?;]|$)/i.test(endpoint) ? '此 JavaScript 站点尚需移植为 Node.js 适配器' : '此站点的 Android 插件业务接口尚未移植';
+      site.reason = /\.js(?:[?;]|$)/i.test(endpoint) ? '此 JavaScript 站点尚需移植为 Node.js 适配器' : '此站点的 Android 插件业务接口尚未移植';
       return site;
     }
     site.api = webUrl(endpoint, base);
+    if (site.type === 0 && /^https?:\/\/cj\.(?:lziapi|ffzyapi)\.com\/api\.php\/provide\/vod\/at\/xml\/$/.test(site.api)
+      && !Object.keys(site.headers).length) {
+      // Decide from the subscription, before the browser adds its own same-site session cookies.
+      site.browserXml = true;
+      site.api = site.api.replace(/^http:/, 'https:');
+    }
+    // This exact legacy, public DYTT feed moved to the same path used in the current FTY subscription.
+    if (site.type === 1 && /^https?:\/\/caiji\.dyttzyapi\.com\/api\.php\/provide\/vod\/from\/dyttm3u8\/at\/m3u8\/?$/.test(site.api)
+      && !Object.keys(site.headers).length) {
+      site.api = 'https://api.dyttcj.com' + new URL(site.api).pathname;
+    }
+    if (site.type === 1 && !Object.keys(site.headers).length &&
+      /^https?:\/\/(?:apibfzy\.com\/api\.php\/provide\/vod|api\.dyttcj\.com\/api\.php\/provide\/vod\/from\/dyttm3u8\/at\/m3u8)\/?$/.test(site.api)) {
+      site.browserJson = true;
+    }
     site.playUrl = String(raw.playUrl || '');
     site.extension = /^csp_T4(?:Guard)?$/.test(raw.api) ? '' : typeof raw.ext === 'string' ? raw.ext : raw.ext && typeof raw.ext === 'object' ? JSON.stringify(raw.ext) : '';
     site.supported = true;
@@ -86,10 +103,20 @@ async function requestCatalog(site, params, signal) {
   if (extension.length > 1000) {
     const query = new URL(site.api);
     response = await postResource(query.href, new URLSearchParams({...params,extend:extension}).toString(), {headers:site.headers,signal,contentType:'application/x-www-form-urlencoded'});
+  } else if ((site.browserXml || site.browserJson) && !site.endpointOverride && !site.cookieOverride && !extension) {
+    response = await websiteResource(site, url.href, { signal, rawDocument: true, timeout: 4000 });
   } else response = await resource(url.href, { headers: site.headers, signal });
   let data;
-  try { data = /^\s*</.test(response.text) ? parseXml(response.text) : json(response.text); } catch { throw new Error('站点未返回可识别的点播数据'); }
-  if (!data || typeof data !== 'object') throw new Error('站点返回了空数据');
+  try { data = /^\s*</.test(response.text) ? parseXml(response.text) : json(response.text); }
+  catch { throw withUpstream(new Error('站点未返回可识别的点播数据'), response.url); }
+  if (!data || typeof data !== 'object') throw withUpstream(new Error('站点返回了空数据'), response.url);
+  // Some search APIs wrap a rejection in a successful HTTP response.
+  if (params.wd && !data.list?.length && !data.data?.list?.length && !data.data?.length &&
+      (data.success === false || /^[45]\d\d$/.test(data.code) || typeof data.error === 'string' && data.error)) {
+    const message = responseReason(response.text) || '搜索请求被拒绝';
+    const code = Number.isInteger(Number(data.code)) ? '（接口代码 ' + Number(data.code) + '）' : '';
+    throw withUpstream(new Error(message + code), response.url);
+  }
   return { data, url: response.url };
 }
 
@@ -105,6 +132,11 @@ async function home(site, signal) {
     const desired = new Set(site.categories);
     const subset = normalized.classes.filter(category => desired.has(category.name));
     if (subset.length) normalized.classes = subset;
+  }
+  if (site.browserXml && !site.endpointOverride) {
+    // The four aggregate IDs in these XML feeds may contain no videos of their own.
+    const aggregate = c => /^(?:电影片|连续剧|综艺片|动漫片)$/.test(c.name);
+    normalized.classes.sort((a, b) => Number(aggregate(a)) - Number(aggregate(b)));
   }
   return normalized;
 }
@@ -129,6 +161,10 @@ async function detail(site, id, signal) {
   const data = normalizeCatalog(result.data, result.url);
   const video = data.list.find(item => item.id === String(id)) || data.list[0];
   if (!video) throw new Error('站点没有返回影片详情');
+  if (site.browserXml && !site.endpointOverride) {
+    const direct = line => line.episodes.some(ep => /\.m3u8(?:[?#]|$)/i.test(ep.id));
+    video.lines.sort((a, b) => Number(direct(b)) - Number(direct(a)));
+  }
   return video;
 }
 

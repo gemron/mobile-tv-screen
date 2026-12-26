@@ -9,10 +9,12 @@ const castState = require('./castState');
 const { SegmentCache } = require('./segmentCache');
 const { OriginalRangeCache } = require('./originalRangeCache');
 const { OriginalHttpPool } = require('./originalHttpPool');
+const { GoProxySidecar } = require('./goProxySidecar');
 const { MediaTracks } = require('./mediaTracks');
 const { mp4NeedsAudioSync } = require('./mp4Timeline');
 const { RemuxBuffer } = require('./remuxBuffer');
 const mediaHeaders = require('./mediaHeaders');
+const { cleanMessage, domainOf, responseReason, withUpstream, recordRedirect, traceRedirects, redirectsOf } = require('./upstreamError');
 const { HlsAdFilter } = require('./hlsAdFilter');
 
 // Persistent HTTP/HTTPS connection pools eliminate repeated TCP/TLS handshakes across HLS segments and Range seeks
@@ -127,11 +129,12 @@ async function openUpstreamStream(targetUrl, reqHeaders, maxRedirects = 5, signa
       await delay(250, undefined, { signal });
       return openUpstreamStream(targetUrl, reqHeaders, maxRedirects, signal, attempt + 1);
     }
-    throw error;
+    throw withUpstream(error, targetUrl);
   }
   if ([301, 302, 303, 307, 308].includes(opened.upRes.statusCode) && opened.upRes.headers.location && maxRedirects > 0) {
     opened.upRes.resume();
     const next = new URL(opened.upRes.headers.location, targetUrl);
+    recordRedirect(targetUrl, next.href, opened.upRes.statusCode);
     const redirectHeaders = { ...reqHeaders };
     if (next.origin !== new URL(targetUrl).origin) for (const name of Object.keys(redirectHeaders)) if (/^(authorization|cookie)$/i.test(name)) delete redirectHeaders[name];
     return openUpstreamStream(next.href, redirectHeaders, maxRedirects - 1, signal, attempt);
@@ -205,17 +208,63 @@ function boundedOriginalRange(address,context,range){
   return `bytes=${start}-${end}`;
 }
 
+function isGoVodRangeEligible(address, range) {
+  if (!/^bytes=\d+-\d*$/.test(range || '')) return false;
+  let u;
+  try { u = new URL(address); } catch { return false; }
+  if (!['http:', 'https:'].includes(u.protocol)) return false;
+  const host = u.hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+  if (/(?:^|\.)(?:drive\.quark\.cn|drive\.uc\.cn|aliyundrive\.net|alipan\.com|115cdn\.net|mypikpak\.com|baidupcs\.com)$/i.test(host) || /cdnfhnfile/i.test(host)) {
+    return true;
+  }
+  return /\.(?:mp4|mkv|m4v|mov|webm)(?:$)/i.test(u.pathname);
+}
+
 function createProxyRouter(options = {}) {
   const router = express.Router();
   const cache = new SegmentCache(options.cache);
-  router.mediaCache = cache;
   const originalPool = options.originalCache?.open ? null : new OriginalHttpPool({ fallback: openUpstreamStream, connectionsPerOrigin: 4 });
   const originalCache = new OriginalRangeCache({ open: originalPool ? originalPool.open.bind(originalPool) : openUpstreamStream, adaptive: true, ...options.originalCache });
-  if (originalPool) {
-    const close = originalCache.close.bind(originalCache), stats = originalCache.stats.bind(originalCache);
-    originalCache.close = () => { close(); originalPool.close(); };
-    originalCache.stats = () => ({ ...stats(), transport: originalPool.stats() });
+  const goSidecar = options.goSidecar !== undefined
+    ? options.goSidecar
+    : (!options.originalCache?.open && process.env.MOBILETV_GO_PROXY !== '0' ? new GoProxySidecar() : null);
+  if (goSidecar && options.cache) {
+    goSidecar.configureSegments({
+      maxBytes: options.cache.maxBytes,
+      maxEntryBytes: options.cache.maxEntryBytes,
+      ttlMs: options.cache.ttlMs,
+      maxFills: options.cache.maxFills,
+      prefetchAhead: options.cache.prefetchAhead ?? 0,
+    });
   }
+  if (goSidecar) {
+    const jsClear = cache.clear.bind(cache);
+    const jsStats = cache.stats.bind(cache);
+    cache.clear = () => { goSidecar.clearSegments(); return jsClear(); };
+    cache.stats = () => (goSidecar.isReady() ? goSidecar.segmentStats() : jsStats());
+  }
+  router.mediaCache = cache;
+  if (originalPool || goSidecar) {
+    const close = originalCache.close.bind(originalCache);
+    const stats = originalCache.stats.bind(originalCache);
+    const setMedia = originalCache.setMedia.bind(originalCache);
+    const setPlaybackInfo = originalCache.setPlaybackInfo.bind(originalCache);
+    const clear = originalCache.clear.bind(originalCache);
+    originalCache.setMedia = (url, status) => { goSidecar?.setMedia(url, status); return setMedia(url, status); };
+    originalCache.setPlaybackInfo = (info, media) => { goSidecar?.setPlaybackInfo(info, media); return setPlaybackInfo(info, media); };
+    originalCache.clear = () => { goSidecar?.clear(); return clear(); };
+    originalCache.close = () => { goSidecar?.close(); close(); originalPool?.close(); };
+    originalCache.stats = () => {
+      const js = stats();
+      if (goSidecar?.isReady()) {
+        const go = goSidecar.stats();
+        if (go.active || !js.active) return go;
+      }
+      return originalPool ? { ...js, transport: originalPool.stats() } : js;
+    };
+  }
+  router.goSidecar = goSidecar;
   router.originalCache = originalCache;
   let tracksPort = 0;
   const tracks = router.mediaTracks = new MediaTracks({ open: openUpstreamStream, snapshot: () => castState.getSnapshot(), resolveSource: state => {
@@ -332,22 +381,59 @@ function createProxyRouter(options = {}) {
     if (clientClosed) return;
     const cacheScope = explicitReferer + (headerContext ? '\n' + headerContext : '');
     const cacheKey = cache.key(targetUrl, cacheScope);
-    if (req.method === 'GET' && !req.headers['if-range'] && originalCache.eligible(targetUrl, headerContext, req.headers.range)) {
-      try {
-        const entry = await originalCache.response(targetUrl, upstreamHeaders, cacheScope, req.headers.range, controller.signal, { seekRead: req.query.seekRead === '1' });
-        if (clientClosed) { entry?.stream?.destroy(); return; }
-        if (entry) {
-          res.status(entry.status).set(entry.headers);
-          if (entry.stream) pipeline(entry.stream, res, () => {});
-          else res.end(entry.body);
+    const quarkEligible = req.method === 'GET' && !req.headers['if-range'] && originalCache.eligible(targetUrl, headerContext, req.headers.range);
+    const goVodEligible = req.method === 'GET' && !req.headers['if-range'] && goSidecar?.available() && isGoVodRangeEligible(targetUrl, req.headers.range);
+    if (quarkEligible || goVodEligible) {
+      if (goSidecar?.available()) {
+        try {
+          const entry = await goSidecar.openRange(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, cacheScope, req.headers.range, controller.signal, { seekRead: req.query.seekRead === '1' });
+          if (clientClosed) { entry?.stream?.destroy(); return; }
+          if (entry && [206, 416].includes(entry.status)) {
+            res.status(entry.status).set(entry.headers);
+            pipeline(entry.stream, res, () => {});
+            return;
+          }
+          entry?.stream?.destroy();
+        } catch (err) {
+          if (clientClosed || err?.name === 'AbortError') return;
+          // Fall back cleanly if the sidecar fails or upstream does not support Range.
+        }
+      }
+      if (quarkEligible) {
+        try {
+          const entry = await originalCache.response(targetUrl, upstreamHeaders, cacheScope, req.headers.range, controller.signal, { seekRead: req.query.seekRead === '1' });
+          if (clientClosed) { entry?.stream?.destroy(); return; }
+          if (entry) {
+            res.status(entry.status).set(entry.headers);
+            if (entry.stream) pipeline(entry.stream, res, () => {});
+            else res.end(entry.body);
+            return;
+          }
+        } catch {
+          if (!clientClosed) res.status(502).json({ error: '原文件读取失败，请重试或重新选择节目' });
           return;
         }
-      } catch {
-        if (!clientClosed) res.status(502).json({ error: '原文件读取失败，请重试或重新选择节目' });
-        return;
       }
     }
     const cacheable = req.method === 'GET' && !req.headers.range && !req.headers['if-range'] && cache.eligible(cacheKey);
+    // Dynamic request URLs differ from the stable playlist cache keys.
+    // Only the receiver can refresh these URLs immediately before fetching.
+    if (cacheable && !mediaHeaders.hasPlaylistContext(headerContext, targetUrl) && goSidecar?.available()) {
+      try {
+        const entry = await goSidecar.openSegment(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, cacheScope, req.headers, controller.signal);
+        if (clientClosed) { entry?.stream?.destroy(); return; }
+        if (entry) {
+          res.status(entry.status).set(entry.headers);
+          pipeline(entry.stream, res, err => {
+            if (err && !res.destroyed) res.destroy(err);
+          });
+          return;
+        }
+      } catch (err) {
+        if (clientClosed || err?.name === 'AbortError') return;
+        // Fall back to in-process Node cache if sidecar fails to respond.
+      }
+    }
     if (cacheable) {
       let entry = cache.get(cacheKey);
       let shared = false;
@@ -365,11 +451,22 @@ function createProxyRouter(options = {}) {
       }
       cacheFill = cache.begin(cacheKey);
     }
+    // The player sees the local proxy URL, even when the upstream redirected.
+    function sendRedirects(result) {
+      const redirects = redirectsOf(result);
+      if (redirects.length) res.set('X-Media-Redirects', JSON.stringify(redirects));
+    }
+    function mediaFailure(domain, reason, result = opened) {
+      sendRedirects(result);
+      if (domain) res.set('X-Media-Host', domain);
+      if (reason) res.set('X-Media-Reason', encodeURIComponent(reason.toWellFormed()));
+    }
     try {
-      opened = await openUpstreamStream(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, 5, controller.signal);
+      opened = await traceRedirects(() => openUpstreamStream(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, 5, controller.signal));
     } catch (err) {
       cacheFill?.cancel();
       if (!clientClosed && !res.destroyed && !res.headersSent) {
+        mediaFailure(err.domain || domainOf(targetUrl), cleanMessage(err.message), err);
         res.status(502).json({ error: `Proxy upstream error: ${err.message}` });
       }
       return;
@@ -382,6 +479,7 @@ function createProxyRouter(options = {}) {
     }
 
     const contentType = upRes.headers['content-type'] || 'application/octet-stream';
+    const domain = domainOf(finalUrl);
 
     // Handle HLS playlists by rewriting segment & sub-playlist URLs
     if (req.method !== 'HEAD' && (req.query.hls === '1' || isM3u8Response(finalUrl, contentType) || /[?&](?:type|format)=m3u8(?:&|$)/i.test(finalUrl)) && (upRes.statusCode || 200) < 400) {
@@ -395,7 +493,10 @@ function createProxyRouter(options = {}) {
         if (totalSize <= MAX_PLAYLIST_BYTES) {
           chunks.push(chunk);
         } else {
-          if (!res.destroyed && !res.headersSent) res.status(502).end('Playlist exceeds the size limit');
+          if (!res.destroyed && !res.headersSent) {
+            mediaFailure(domain, '播放列表超过大小限制');
+            res.status(502).end('Playlist exceeds the size limit');
+          }
           cleanupUpstream();
         }
       });
@@ -404,6 +505,7 @@ function createProxyRouter(options = {}) {
         if (clientClosed || res.destroyed || res.headersSent) return;
         const rawBody = Buffer.concat(chunks).toString('utf8');
         if (!/^\uFEFF?\s*#EXTM3U\b/i.test(rawBody)) {
+          mediaFailure(domain, responseReason(rawBody));
           res.status(502).set({
             'Content-Type': 'application/json; charset=utf-8',
             'Access-Control-Allow-Origin': '*',
@@ -417,7 +519,12 @@ function createProxyRouter(options = {}) {
         if (clientClosed || res.destroyed || res.headersSent) return;
         bodyText = filtered.content;
         cache.registerPlaylist(bodyText, finalUrl, cacheScope);
+        if (!mediaHeaders.hasPlaylistContext(headerContext, finalUrl) && goSidecar?.available()) {
+          await goSidecar.registerPlaylist(bodyText, finalUrl, cacheScope, upstreamHeaders);
+          if (clientClosed || res.destroyed || res.headersSent) return;
+        }
         const rewritten = rewriteM3u8(bodyText, finalUrl, explicitReferer, headerContext);
+        sendRedirects(opened);
         res.status(upRes.statusCode || 200);
         res.set({
           'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
@@ -430,17 +537,21 @@ function createProxyRouter(options = {}) {
       });
 
       upRes.on('error', () => {
-        if (!clientClosed && !res.destroyed && !res.headersSent) res.status(502).end();
+        if (!clientClosed && !res.destroyed && !res.headersSent) {
+          mediaFailure(domain, '读取播放列表时连接中断');
+          res.status(502).end();
+        }
       });
       return;
     }
 
     const isHlsSegment = cache.eligible(cacheKey) || (req.method === 'GET' && /\/ts\/|\.(?:ts|m4s|m2ts)(?:[?#]|$)/i.test(finalUrl));
-    const rejectBadSegment = () => {
+    const rejectBadSegment = reason => {
       cacheFill?.cancel();
       cacheFill = null;
       cleanupUpstream();
       if (!res.destroyed && !res.headersSent) {
+        mediaFailure(domain, reason || '源站返回了无效的媒体分片');
         res.status(502).set({
           'Content-Type': 'application/json; charset=utf-8',
           'Access-Control-Allow-Origin': '*',
@@ -449,13 +560,10 @@ function createProxyRouter(options = {}) {
         }).json({ error: '源站切片返回异常数据（可能残缺或已过期），建议切换其他线路' });
       }
     };
-    if (isHlsSegment && (upRes.statusCode || 200) < 400 && /^(?:application\/(?:json|problem\+json|xhtml\+xml)|text\/html)\b/i.test(contentType)) {
-      rejectBadSegment();
-      return;
-    }
-
+    const failed = upRes.statusCode >= 400;
+    const invalidSegment = isHlsSegment && /^(?:application\/(?:json|problem\+json|xhtml\+xml)|text\/html)\b/i.test(contentType);
     let firstChunk = null;
-    if (isHlsSegment && (upRes.statusCode || 200) < 400 && /^text\/plain\b/i.test(contentType)) {
+    if (failed || invalidSegment || (isHlsSegment && /^text\/plain\b/i.test(contentType))) {
       firstChunk = await new Promise((resolve) => {
         const onData = (chunk) => { cleanup(); upRes.pause(); resolve(chunk); };
         const onEnd = () => { cleanup(); resolve(null); };
@@ -466,8 +574,11 @@ function createProxyRouter(options = {}) {
         upRes.once('error', onErr);
       });
       if (clientClosed || res.destroyed || res.headersSent) { cleanupUpstream(); return; }
-      if (firstChunk && /^\s*(?:<!doctype\b|<html\b|<pre\b|\{\s*"(?:code|err|error|msg|message|status)")/i.test(firstChunk.toString('utf8', 0, Math.min(firstChunk.length, 512)))) {
-        rejectBadSegment();
+      const preview = firstChunk?.toString('utf8', 0, 16384) || '';
+      if (failed) {
+        mediaFailure(domain, responseReason(preview));
+      } else if (invalidSegment || /^\s*(?:<!doctype\b|<html\b|<pre\b|\{\s*"(?:code|err|error|msg|message|status)")/i.test(preview)) {
+        rejectBadSegment(responseReason(preview));
         return;
       }
     }
@@ -488,6 +599,8 @@ function createProxyRouter(options = {}) {
 
     try {
       passHeaders['X-Media-Cache'] = cacheFill ? 'MISS' : 'BYPASS';
+      if (req.observeAudio && req.method === 'GET' && (upRes.statusCode === 200 ||
+          (upRes.statusCode === 206 && /^bytes 0-/i.test(passHeaders['Content-Range'])))) req.observeAudio(upRes);
       res.writeHead(upRes.statusCode || 200, passHeaders);
       if (firstChunk) {
         if (cacheFill) cacheFill.append(firstChunk);

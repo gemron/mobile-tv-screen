@@ -79,18 +79,31 @@ async function huyaGuest(site, signal) {
   } catch (error) { if (signal?.aborted) throw error; }
   return '0';
 }
-async function checkHls(url, headers, signal) {
+async function checkHls(url, headers, signal, depth = 0) {
   const response = await resource(url, { headers, signal, timeout: 5000, limit: 256 * 1024 });
   if (!/^\s*#EXTM3U/.test(response.text)) throw new Error('直播线路未返回 HLS 清单');
   const entry = response.text.split(/\r?\n/).find(line => line.trim() && !line.trim().startsWith('#'));
   if (!entry) throw new Error('直播清单没有可读分片');
-  const child = new URL(entry.trim(), response.url).href;
+  const child = webUrl(entry.trim(), response.url);
+  if (/^#EXT-X-STREAM-INF:/mi.test(response.text)) {
+    if (depth >= 2 || child === response.url) throw new Error('直播清单嵌套过多或出现循环');
+    await checkHls(child, headers, signal, depth + 1);
+    return response.url;
+  }
   const controller = new AbortController(), deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(4000), ...(signal ? [signal] : [])]);
   let upstream;
   try {
     upstream = await openUpstreamStream(child, headers, 3, deadline);
     if (upstream.upRes.statusCode < 200 || upstream.upRes.statusCode >= 300) throw new Error('直播分片返回 HTTP ' + upstream.upRes.statusCode);
-    for await (const chunk of upstream.upRes) { if (chunk.length) return response.url; }
+    for await (const chunk of upstream.upRes) {
+      if (!chunk.length) continue;
+      const prefix = chunk.subarray(0, 128).toString('utf8').trimStart();
+      if (/^(?:<!doctype|<html|<head|<body|<\?xml)/i.test(prefix) ||
+          (/json/i.test(upstream.upRes.headers['content-type'] || '') && /^[\[{]/.test(prefix))) {
+        throw new Error('直播分片实际返回网页或错误信息');
+      }
+      return response.url;
+    }
     throw new Error('直播分片为空');
   } finally { upstream?.upRes.destroy(); controller.abort(); }
 }

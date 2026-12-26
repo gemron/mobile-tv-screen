@@ -48,12 +48,55 @@
     return 'video/mp4; codecs="' + codecs.join(',') + '"';
   }
 
+  function prerollOffset(moov) {
+    const mvhd = boxes(moov, 'mvhd')[0];
+    let movieScale = 1000;
+    if (mvhd && mvhd.length >= 24) {
+      const view = new DataView(mvhd.buffer, mvhd.byteOffset, mvhd.byteLength);
+      movieScale = view.getUint32(mvhd[0] === 1 ? 20 : 12) || 1000;
+    }
+    let maxPreroll = 0;
+    for (const track of boxes(moov, 'trak')) {
+      const mdia = boxes(track, 'mdia')[0];
+      if (!mdia) continue;
+      const hdlr = boxes(mdia, 'hdlr')[0];
+      const mdhd = boxes(mdia, 'mdhd')[0];
+      if (!hdlr || hdlr.length < 12 || !mdhd || mdhd.length < 24) continue;
+      const kind = String.fromCharCode(...hdlr.subarray(8, 12));
+      if (kind !== 'vide' && kind !== 'soun') continue;
+      const mdhdView = new DataView(mdhd.buffer, mdhd.byteOffset, mdhd.byteLength);
+      const scale = mdhdView.getUint32(mdhd[0] === 1 ? 20 : 12);
+      const elst = boxes(track, 'edts').flatMap(edts => boxes(edts, 'elst'))[0];
+      if (!scale || !elst || elst.length < 8) continue;
+      const view = new DataView(elst.buffer, elst.byteOffset, elst.byteLength);
+      const version = elst[0], count = Math.min(16, view.getUint32(4));
+      let cursor = 8, empty = 0;
+      for (let i = 0; i < count; i++) {
+        const size = version === 1 ? 20 : 12;
+        if (cursor + size > elst.length) break;
+        const segDur = version === 1 ? Number(view.getBigUint64(cursor)) : view.getUint32(cursor);
+        const media = version === 1 ? Number(view.getBigInt64(cursor + 8)) : view.getInt32(cursor + 4);
+        if (media === -1) empty += segDur / movieScale;
+        else {
+          const shift = empty - media / scale;
+          if (Number.isFinite(shift) && shift < 0) maxPreroll = Math.max(maxPreroll, -shift);
+          break;
+        }
+        cursor += size;
+      }
+    }
+    // Chromium MSE drops video keyframes whose presentation time falls below 0,
+    // freezing video until the next keyframe while audio plays from 0. Shift
+    // the timeline forward so preroll GOP frames stay >= 0 and start at offset.
+    return maxPreroll > 0.1 ? Math.min(30, Math.ceil((maxPreroll + 0.25) * 1000) / 1000) : 0;
+  }
+
   function open(video, url, duration, onFailure) {
     const source = new MediaSource();
     const objectUrl = URL.createObjectURL(source);
     const controller = new AbortController();
     const { signal } = controller;
-    let buffer;
+    let buffer, offset = 0, positioned = false;
 
     // Closing a player must also settle any wait for an append or for room.
     function next(target, events) {
@@ -84,7 +127,7 @@
             await next(video, ['timeupdate', 'seeking']);
             continue;
           }
-          const trim = Math.min(video.currentTime - 30, ranges.end(ranges.length - 1) - 15);
+          const trim = Math.min(video.currentTime - 90, ranges.end(ranges.length - 1) - 15);
           if (trim >= ranges.start(0) + 10) {
             buffer.remove(0, trim);
             await next(buffer, ['updateend', 'error']);
@@ -107,7 +150,12 @@
             continue;
           }
           buffer = source.addSourceBuffer(mimeType(moov));
-          source.duration = duration > 0 ? duration : Infinity;
+          offset = prerollOffset(moov);
+          if (offset > 0) buffer.timestampOffset = offset;
+          source.duration = duration > 0 ? duration + offset : Infinity;
+          if (offset > 0 && !Number.isFinite(source.duration) && source.setLiveSeekableRange) {
+            source.setLiveSeekableRange(offset, offset + 1);
+          }
           initial = null;
           value = joined;
         }
@@ -124,6 +172,10 @@
           buffer.appendBuffer(value);
         }
         await next(buffer, ['updateend', 'error']);
+        if (!positioned && offset > 0) {
+          positioned = true;
+          if (video.currentTime < offset) video.currentTime = offset;
+        }
       }
     }
     source.addEventListener('sourceopen', () => {
@@ -131,16 +183,19 @@
     }, { once: true, signal });
     video.src = objectUrl;
     return {
+      get offset() { return offset; },
       seekPrepared(relative, ranges, base) {
-        if (!buffer?.buffered.length || source.readyState !== 'open') return false;
+        if (!buffer?.buffered.length || source.readyState !== 'open' || relative < 0) return false;
         const tail = buffer.buffered.end(buffer.buffered.length - 1);
-        if (relative < tail || !ranges.some(([start, end]) => start <= tail + base + .25 && relative + base < end)) return false;
+        const target = relative + offset;
+        if (target < tail || !ranges.some(([start, end]) => start <= tail - offset + base + .25 && relative + base < end)) return false;
         // Unknown-length streams need a seekable bound beyond the last append.
         if (!Number.isFinite(source.duration)) {
           if (!source.setLiveSeekableRange) return false;
-          source.setLiveSeekableRange(0, relative + 1);
+          source.setLiveSeekableRange(offset, target + 1);
         }
-        video.currentTime = relative;
+        positioned = true;
+        video.currentTime = target;
         return true;
       },
       destroy() { controller.abort(); URL.revokeObjectURL(objectUrl); },

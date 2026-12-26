@@ -7,10 +7,37 @@ const { randomUUID } = require('crypto');
 const WebSocket = require('ws');
 const { setTimeout: delay } = require('timers/promises');
 const { webUrl, cleanHeaders } = require('./format');
-const { assertRegionAccess, assertSourceAccess } = require('./source-access');
+const { assertRegionAccess, assertSourceAccess, assertSourceResponse } = require('./source-access');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { recordRedirect } = require('../services/upstreamError');
 
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_SAVED_SESSIONS = 200;
+
+// Source pages use an isolated Chromium profile, independent of the system's
+// default browser. An explicit executable still takes precedence.
+function browserCandidates(platform = process.platform, env = process.env) {
+  const paths = [env.MOBILETV_BROWSER_PATH];
+  if (platform === 'win32') {
+    const roots = [env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', env.ProgramFiles || 'C:\\Program Files', env.LOCALAPPDATA]
+      .filter(root => root && path.win32.isAbsolute(root));
+    for (const browser of ['Microsoft\\Edge\\Application\\msedge.exe', 'Google\\Chrome\\Application\\chrome.exe']) {
+      for (const root of roots) paths.push(path.win32.join(root, browser));
+    }
+  } else if (platform === 'darwin') {
+    const roots = ['/Applications'];
+    if (env.HOME && path.posix.isAbsolute(env.HOME)) roots.push(path.posix.join(env.HOME, 'Applications'));
+    for (const root of roots) {
+      for (const name of ['Google Chrome', 'Microsoft Edge', 'Chromium']) {
+        paths.push(path.posix.join(root, name + '.app', 'Contents', 'MacOS', name));
+      }
+    }
+  } else {
+    paths.push('/usr/bin/chromium', '/usr/bin/google-chrome', '/usr/bin/chromium-browser',
+      '/usr/bin/google-chrome-stable', '/usr/bin/microsoft-edge', '/snap/bin/chromium');
+  }
+  return [...new Set(paths.filter(Boolean))];
+}
 
 class SourceBrowser {
   constructor(dataDir) {
@@ -116,8 +143,13 @@ class SourceBrowser {
   }
   async launch(visible) {
     if (this.closed) throw new Error('站点浏览器已关闭');
-    const executable = [process.env.MOBILETV_BROWSER_PATH, 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe', '/usr/bin/chromium', '/usr/bin/google-chrome'].find(p=>p&&fs.existsSync(p));
-    if (!executable) throw new Error('此源需要浏览器解析，请安装 Microsoft Edge 或配置 MOBILETV_BROWSER_PATH');
+    const executable = browserCandidates().find(file => {
+      try {
+        fs.accessSync(file, fs.constants.X_OK);
+        return fs.statSync(file).isFile();
+      } catch { return false; }
+    });
+    if (!executable) throw new Error('此源需要浏览器解析，请安装 Edge、Chrome 或 Chromium，或设置 MOBILETV_BROWSER_PATH');
     fs.mkdirSync(this.profile,{recursive:true}); this.visible=visible;
     // Chromium resolves relative profile paths against its own installation,
     // which can surface an interactive error even during a headless launch.
@@ -199,7 +231,8 @@ class SourceBrowser {
         expression: `(() => {
           if (document.readyState !== 'complete') return null;
           const html = document.documentElement.outerHTML;
-          return html.length <= 4 * 1024 * 1024 ? { href: location.href, html } : null;
+          return html.length <= 4 * 1024 * 1024 && new TextEncoder().encode(html).length <= 4 * 1024 * 1024
+            ? { href: location.href, html } : null;
         })()`,
         returnByValue: true,
       }, session);
@@ -289,12 +322,11 @@ class SourceBrowser {
     if (!value || value.error) return null;
     const headers = {'content-type': value.contentType || 'text/html', ...(value.cfMitigated ? {'cf-mitigated': value.cfMitigated} : {})};
     try {
-      assertSourceAccess(value.text, {status: value.status, headers, url: value.url || url});
+      assertSourceResponse(value.text, { status: value.status, headers, url: value.url || url });
     } catch (error) {
       if (error.status === 428) this.verifiedTabs.delete(origin);
       throw error;
     }
-    if (value.status < 200 || value.status >= 300) throw new Error(`远端接口返回 HTTP ${value.status}`);
     const cookie = await this.cookies(value.url || url).catch(() => '');
     if (cookie) this.saveSession(value.url || url, cookie, this.browserUserAgent);
     return {text: value.text, body: Buffer.from(value.text), url: value.url || url, headers, cookie, userAgent: this.browserUserAgent};
@@ -328,41 +360,148 @@ class SourceBrowser {
   run(address,options={}) {
     const task=this.queue.catch(()=>{}).then(()=>this.navigate(address,options));this.queue=task.catch(()=>{});return task;
   }
-  async navigate(address,{media=false,signal,timeout=30000,selectText='',folders=[],headers:configured={},click=''}={}) {
+  async navigate(address,{media=false,signal,timeout=30000,selectText='',folders=[],headers:configured={},click='',acceptMedia,confirmMedia,pageReady,catalogResponse,rawDocument=false,htmlReady}={}) {
+    signal?.throwIfAborted();
     await this.start();if(signal?.aborted)throw signal.reason;
     const url=webUrl(address),target=await this.command('Target.createTarget',{url:'about:blank'});
-    const session=(await this.command('Target.attachToTarget',{targetId:target.targetId,flatten:true})).sessionId;
+    let session;
+    // Navigation can be waiting for response headers for seconds. On a source switch, leave
+    // the queue immediately and close this task's target in finally, keeping other tabs intact.
+    const send = async (method, params, targetSession) => {
+      signal?.throwIfAborted();
+      const command = this.command(method, params, targetSession);
+      if (!signal) return command;
+      let stop;
+      const cancelled = new Promise((_, reject) => {
+        stop = () => reject(signal.reason);
+        signal.addEventListener('abort', stop, { once: true });
+      });
+      try { return await Promise.race([command, cancelled]); }
+      finally { signal.removeEventListener('abort', stop); }
+    };
     const requests=new Map(),started=new Map(),candidates=[],deadline=Date.now()+timeout;
-    const evaluate=async expression=>{const r=await this.command('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},session);return r.result?.value;};
+    // Only built-in providers can opt into reading specific, public catalogue responses.
+    const catalogRequests = new Map(), catalogGets = new Set(), responseSizes = new Map();
+    const documentErrors = new Map();
+    // The browser's WebSocket is shared. Bind only this navigation's main
+    // document redirects to the requesting source, excluding ads and iframes.
+    const documentRedirect = AsyncLocalStorage.bind(recordRedirect);
+    let navigationId;
+    let documentRequest;
+    let catalogBytes = 0, documentTooLarge = false;
+    const evaluate=async expression=>{const r=await send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true},session);return r.result?.value;};
     this.events=event=>{
-      if(event.sessionId!==session)return;
+      if(!session || event.sessionId!==session)return;
       if(event.method==='Fetch.requestPaused'){
         const request=event.params.request,added=new URL(request.url).origin===new URL(url).origin?cleanHeaders(configured):{};
         const headers=Object.entries({...Object.fromEntries(Object.entries(request.headers).map(([key,value])=>[key.toLowerCase(),String(value)])),...added}).map(([name,value])=>({name,value}));
         if(event.params.networkId)requests.set(event.params.networkId,Object.fromEntries(headers.map(h=>[h.name,h.value])));
         this.command('Fetch.continueRequest',{requestId:event.params.requestId,headers},session).catch(()=>{});
       }
-      if(event.method==='Network.requestWillBeSent'){requests.set(event.params.requestId,event.params.request.headers);started.set(event.params.requestId,Date.now());}
+      if(event.method==='Network.requestWillBeSent'){
+        const { request, requestId, redirectResponse, type } = event.params;
+        if (type === 'Document') {
+          navigationId ??= requestId;
+          if (requestId === navigationId && redirectResponse) {
+            documentRedirect(redirectResponse.url, request.url, redirectResponse.status);
+          }
+        }
+        requests.set(requestId, request.headers);
+        started.set(requestId, Date.now());
+        if (catalogResponse && request.method === 'GET') catalogGets.add(requestId);
+        else catalogGets.delete(requestId);
+      }
       if(event.method==='Network.responseReceived'){
         const r=event.params.response;
+        if (event.params.type === 'Document') {
+          if (r.status >= 400 && documentErrors.size < 16) documentErrors.set(r.url, { status: r.status, headers: r.headers });
+          else documentErrors.delete(r.url);
+          if (rawDocument && r.status === 200 && r.url === url) {
+            documentRequest = event.params.requestId;
+            documentTooLarge = false;
+          }
+        }
+        if(catalogResponse && catalogGets.delete(event.params.requestId) && r.status===200 && /json/i.test(r.mimeType) && /^https?:/.test(r.url) && catalogRequests.size<16){
+          const address = new URL(r.url);
+          if(catalogResponse.matches(address)) catalogRequests.set(event.params.requestId,address);
+        }
         if(r.status>=200&&r.status<300&&/^https?:/.test(r.url)&&(/mpegurl|video\/(?:mp4|x-flv)|audio\/mpeg/i.test(r.mimeType)||/\.(m3u8|mp4|flv)(?:[?#]|$)/i.test(r.url))&&!/\/(?:ads?|advert|preview)\//i.test(r.url))candidates.push({url:r.url,mime:r.mimeType,headers:requests.get(event.params.requestId)||{},time:Date.now(),started:started.get(event.params.requestId)||Date.now()});
+      }
+      const id=event.params.requestId;
+      if (event.method === 'Network.dataReceived' && (catalogRequests.has(id) || id === documentRequest)) {
+        const size = (responseSizes.get(id) || 0) + event.params.dataLength;
+        responseSizes.set(id, size);
+        if (size > 4 * 1024 * 1024) {
+          catalogRequests.delete(id);
+          if (id === documentRequest) documentTooLarge = true;
+        }
+      }
+      if (event.method === 'Network.loadingFinished' || event.method === 'Network.loadingFailed') responseSizes.delete(id);
+      if(event.method==='Network.loadingFailed') { catalogRequests.delete(id); catalogGets.delete(id); }
+      if(event.method==='Network.loadingFinished' && catalogRequests.has(id)){
+        const address=catalogRequests.get(id);
+        catalogRequests.delete(id);
+        const limit=4*1024*1024;
+        if(event.params.encodedDataLength>limit || catalogBytes>=limit) return;
+        this.command('Network.getResponseBody',{requestId:id},session).then(({body,base64Encoded})=>{
+          catalogBytes+=Buffer.byteLength(body);
+          if(catalogBytes>limit || signal?.aborted || this.closed) return;
+          const text=base64Encoded?Buffer.from(body,'base64').toString('utf8'):body;
+          catalogResponse.receive(address,JSON.parse(text));
+        }).catch(()=>{}); // A discarded response can still be read from the rendered page.
       }
     };
     try{
-      await this.command('Page.enable',{},session);await this.command('Network.enable',{},session);
-      if(Object.keys(cleanHeaders(configured)).length)await this.command('Fetch.enable',{patterns:[{urlPattern:'http*',requestStage:'Request'}]},session);
-      if(cleanHeaders(configured)['user-agent'])await this.command('Network.setUserAgentOverride',{userAgent:cleanHeaders(configured)['user-agent']},session);
-      await this.command('Page.navigate',{url},session);
+      session=(await send('Target.attachToTarget',{targetId:target.targetId,flatten:true})).sessionId;
+      await send('Page.enable',{},session);await send('Network.enable',{},session);
+      if(Object.keys(cleanHeaders(configured)).length)await send('Fetch.enable',{patterns:[{urlPattern:'http*',requestStage:'Request'}]},session);
+      if(cleanHeaders(configured)['user-agent'])await send('Network.setUserAgentOverride',{userAgent:cleanHeaders(configured)['user-agent']},session);
+      await send('Page.navigate',{url},session);
       let documentReady=0,clicked=false,selected=!selectText,selectedAt=selectText?Infinity:0,folderIndex=0,nextSelection=0;
       const directoryNames=Array.isArray(folders)?folders.filter(name=>typeof name==='string').slice(0,12):[];
       const selectByName=async name=>evaluate(`(()=>{const name=${JSON.stringify(name)},match=e=>(e.getAttribute('title')||e.textContent||'').trim()===name;const e=Array.from(document.querySelectorAll('.file-click-wrap')).find(match)||Array.from(document.querySelectorAll('[title],a,span,div')).find(match);if(!e)return false;e.scrollIntoView({block:'center'});e.click();e.dispatchEvent(new MouseEvent('dblclick',{bubbles:true,view:window,button:0,detail:2}));return true})()`);
+      // A media-only probe needs the player's URL and access messages, never megabytes of page scripts.
+      // Check the size in Chromium so a large DOM cannot tear down the shared DevTools connection.
+      const compact = rawDocument || (media && !pageReady && !acceptMedia && !confirmMedia);
+      const readState = '(()=>{' +
+        'const body=document.body?.innerText||"",limit=4*1024*1024;' +
+        'const html=' + (compact ? 'body.slice(0,16384)' : 'document.documentElement?.outerHTML||""') + ';' +
+        'const tooLarge=html.length>limit||(html.length>limit/4&&new TextEncoder().encode(html).length>limit);' +
+        'return {ready:document.readyState,title:document.title.slice(0,1000),html:tooLarge?"":html,tooLarge,url:location.href,' +
+        'video:document.querySelector("video")?.currentSrc?.slice(0,65536),saveRequired:/该文件暂不支持预览[，,]?请保存至网盘后查看/.test(body)}})()';
       while(Date.now()<deadline){
         if(this.closed||signal?.aborted)throw signal?.reason||new Error('站点浏览器已关闭');
-        const state=await evaluate('({ready:document.readyState,title:document.title,html:document.documentElement?.outerHTML,url:location.href,video:document.querySelector("video")?.currentSrc,saveRequired:/该文件暂不支持预览[，,]?请保存至网盘后查看/.test(document.body?.innerText||"")})');
+        const state = await evaluate(readState);
+        if (state?.tooLarge || documentTooLarge) throw new Error('站点页面超过 4 MiB 限制');
         if(state?.ready==='complete')documentReady ||= Date.now();
-        if (state?.ready === 'complete') assertRegionAccess(state.html);
+        if (state?.ready==='complete' && /^(?:chrome-error|edge-error):/i.test(state.url)) {
+          throw Object.assign(new Error('站点连接中断，请稍后刷新或更换片源'), {code:'SOURCE_CONNECTION_FAILED'});
+        }
+        // Some sites render the complete list on the server, then wait on unavailable images or ads.
+        const readyHtml = !media && !rawDocument && htmlReady && /^https?:/.test(state?.url || '') &&
+          (state.ready === 'interactive' || state.ready === 'complete') && state.html && htmlReady(state.html);
+        if (readyHtml || state?.ready === 'complete') assertRegionAccess(state.html);
+        const failed = state?.url && documentErrors.get(state.url.split('#')[0]);
+        if (failed && (readyHtml || state.ready === 'complete')) {
+          assertSourceResponse(state.html, { ...failed, url: state.url, webpage: true });
+        }
+        if(pageReady && (!documentReady || !state?.html || !(await pageReady(state,evaluate)))){
+          if(state?.ready==='complete') assertSourceAccess(state.html,{status:200,url:state.url||url});
+          await delay(250,undefined,{signal});
+          continue;
+        }
         if(media&&documentReady&&!selected&&Date.now()>=nextSelection){const selectionTime=Date.now();selected=await selectByName(selectText);if(selected)selectedAt=selectionTime;else if(folderIndex<directoryNames.length&&await selectByName(directoryNames[folderIndex])){folderIndex++;nextSelection=Date.now()+500;}}
-        if(!media&&documentReady&&Date.now()-documentReady>1500){
+        if(!media && documentReady && rawDocument && state?.ready === 'complete'){
+          if (!documentRequest || state.url !== url) throw new Error('站点数据接口跳转或没有返回原始内容');
+          // Chromium's XML viewer turns CDATA into HTML. Read only the requested document, never subresources.
+          const { body, base64Encoded } = await send('Network.getResponseBody', { requestId: documentRequest }, session);
+          const buffer = Buffer.from(body, base64Encoded ? 'base64' : 'utf8');
+          if (buffer.length > 4 * 1024 * 1024) throw new Error('站点数据超过 4 MiB 限制');
+          const text = buffer.toString('utf8');
+          assertSourceAccess(text, {status:200,url});
+          return { text, body:buffer, url, headers:{} };
+        }
+        if(!media && (readyHtml || documentReady && Date.now()-documentReady>1500)){
           assertSourceAccess(state.html,{status:200,url});
           if(/人机验证|Just a moment|Checking your browser|Access denied|Attention Required/i.test((state.title||'')+' '+(state.html||'').slice(0,1800)))throw Object.assign(new Error('请先打开站点浏览器完成人机验证或登录，再重试'),{status:428,verifyUrl:url});
           if(Buffer.byteLength(state.html||'')>4*1024*1024)throw new Error('站点页面超过 4 MiB 限制');
@@ -373,11 +512,19 @@ class SourceBrowser {
         if(media&&documentReady&&selected&&!clicked){clicked=true;await evaluate('(()=>{const v=document.querySelector("video");if(v)v.play().catch(()=>{});document.querySelector(".art-video-player,.dplayer-play-icon,.vjs-big-play-button,.art-icon-playback,#custom-play-button,.mui-player .play-btn")?.click();return true})()');}
         if(media&&selected&&state?.saveRequired&&new URL(url).hostname==='pan.quark.cn')throw Object.assign(new Error('夸克要求先保存此文件到网盘后播放，会占用你的网盘空间'),{status:428,verifyUrl:url,requiresSave:true});
         if(media&&clicked&&/^[.#\[]/.test(click)&&click.length<=256){await evaluate(`(()=>{try{document.querySelector(${JSON.stringify(click)})?.click()}catch{}return true})()`);click='';}
-        const available=selected?candidates.filter(candidate=>candidate.started>=selectedAt):[];
+        const available=selected?candidates.filter(candidate=>candidate.started>=selectedAt&&(!acceptMedia||acceptMedia(state,candidate))):[];
         if(media&&available.length&&Date.now()-available.at(-1).time>1200){
           const candidate=available.find(c=>c.url===state?.video)||available.filter(c=>/mpegurl|m3u8/i.test(c.url+' '+c.mime)).at(-1)||available.at(-1);
           const headers=cleanHeaders({...candidate.headers,cookie:await this.cookies(candidate.url)});
-          return {url:candidate.url,header:headers,type:candidate.mime,parse:0,credentialOrigin:new URL(candidate.url).origin};
+          const result={url:candidate.url,header:headers,type:candidate.mime,parse:0,credentialOrigin:new URL(candidate.url).origin};
+          const previousCount = candidates.length;
+          if (confirmMedia && !(await confirmMedia(result, state, evaluate))) {
+            // A line switch inside the callback can finish fetching its new playlist before it returns.
+            candidates.splice(0, previousCount);
+            clicked=false;
+            continue;
+          }
+          return result;
         }
         await delay(250,undefined,{signal});
       }
@@ -396,4 +543,4 @@ class SourceBrowser {
   }
   async close(){this.closed=true;await this.starting?.catch(()=>{});await this.stop();}
 }
-module.exports={SourceBrowser};
+module.exports={SourceBrowser, browserCandidates};

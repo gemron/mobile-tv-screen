@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/css/style.css" />
   <link rel="stylesheet" href="/css/mobile.css" />
   <link rel="stylesheet" href="/css/output.css" />
+  <link rel="stylesheet" href="/css/music.css" />
 </head>
 <body class="mobile-page">
   <header class="mobile-header">
@@ -28,6 +29,7 @@
   <nav class="tabs" role="tablist" aria-label="投屏功能">
     <button class="tab-btn" id="nav-remote" role="tab" aria-selected="true" aria-controls="tab-remote" data-tab="remote"><svg class="icon"><use href="/icons.svg#settings" /></svg>遥控</button>
     <button class="tab-btn" id="nav-url" role="tab" aria-selected="false" aria-controls="tab-url" data-tab="url"><svg class="icon"><use href="/icons.svg#link" /></svg>链接</button>
+    <button class="tab-btn" id="nav-music" role="tab" aria-selected="false" aria-controls="tab-music" data-tab="music"><svg class="icon"><use href="/icons.svg#music" /></svg>音乐</button>
     <button class="tab-btn" id="nav-local" role="tab" aria-selected="false" aria-controls="tab-local" data-tab="local"><svg class="icon"><use href="/icons.svg#file" /></svg>文件</button>
     <button class="tab-btn" id="nav-mirror" role="tab" aria-selected="false" aria-controls="tab-mirror" data-tab="mirror"><svg class="icon"><use href="/icons.svg#screen" /></svg>镜像</button>
   </nav>
@@ -100,6 +102,7 @@
     </form>
   </section>
 
+  <section id="tab-music" role="tabpanel" aria-labelledby="nav-music" hidden><div id="musicView"></div></section>
   <section class="panel" id="tab-local" role="tabpanel" aria-labelledby="nav-local" hidden>
     <div class="panel-heading">
       <span class="feature-icon"><svg class="icon"><use href="/icons.svg#file" /></svg></span>
@@ -134,6 +137,7 @@
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/js/output.js"></script>
   <script src="/js/ui.js"></script>
+  <script src="/js/music.js"></script>
   <script src="/js/mobile.js"></script>
 </body>
 </html>

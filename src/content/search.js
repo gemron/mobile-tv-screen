@@ -1,4 +1,5 @@
 const catalog = require('./catalog');
+const { cleanMessage, sourceError, traceRedirects } = require('../services/upstreamError');
 const {compileQuery,rankResults}=require('./search-match');
 
 function canSearch(site) {
@@ -41,8 +42,9 @@ async function searchSources(sites, keyword, { signal, onProgress, scope, query 
   async function worker() {
     while (cursor < sources.length && !combined.aborted && isCurrent()) {
       const site = sources[cursor++];
+      const siteSignal = AbortSignal.any([combined, AbortSignal.timeout(siteTimeout)]);
       try {
-        const data = await query(site, { keyword, page: 1 }, AbortSignal.any([combined, AbortSignal.timeout(siteTimeout)]));
+        const data = await traceRedirects(() => query(site, { keyword, page: 1 }, siteSignal));
         if (combined.aborted || !isCurrent()) return;
         for (const item of data.list.slice(0, 20)) {
           const key = site.key + '\0' + item.id;
@@ -55,7 +57,10 @@ async function searchSources(sites, keyword, { signal, onProgress, scope, query 
         }
         results = boundRanked(results);
       } catch (error) {
-        if (!signal?.aborted && isCurrent()) errors.push({ siteKey: site.key, name: site.name, error: String(error.message).replace(/https?:\/\/\S+/g, '[URL]').slice(0, 240) });
+        if (!signal?.aborted && isCurrent()) {
+          const failure = siteSignal.aborted && !error.domain ? siteSignal.reason : error;
+          errors.push({ siteKey: site.key, name: cleanMessage(site.name || site.key), ...sourceError(failure, site.api) });
+        }
       } finally { completed++; emit(false); }
     }
   }

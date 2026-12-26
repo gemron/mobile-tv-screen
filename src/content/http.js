@@ -1,14 +1,15 @@
 const { createGunzip, createBrotliDecompress, createInflate } = require('zlib');
 const { openUpstreamStream } = require('../services/proxy');
 const { webUrl, MAX_DOCUMENT, cleanHeaders } = require('./format');
-const { assertSourceAccess } = require('./source-access');
+const { assertSourceResponse } = require('./source-access');
+const { withUpstream, recordRedirect } = require('../services/upstreamError');
 
-async function resource(address, { headers = {}, signal, limit = MAX_DOCUMENT, timeout = 20000 } = {}) {
+async function resource(address, { headers = {}, signal, limit = MAX_DOCUMENT, timeout = 20000, maxRedirects = 5 } = {}) {
   const url = webUrl(address);
   const deadline = AbortSignal.timeout(timeout);
   const combined = signal ? AbortSignal.any([signal, deadline]) : deadline;
   const requestHeaders = { 'user-agent': 'okhttp/4.12.0', accept: '*/*', 'accept-encoding': 'identity', ...cleanHeaders(headers) };
-  const { upRes, finalUrl } = await openUpstreamStream(url, requestHeaders, 5, combined);
+  const { upRes, finalUrl } = await openUpstreamStream(url, requestHeaders, maxRedirects, combined);
   const failed = upRes.statusCode < 200 || upRes.statusCode >= 300;
   const maximum = failed ? Math.min(limit, 16384) : limit;
   const encoding = String(upRes.headers['content-encoding'] || '').toLowerCase();
@@ -29,27 +30,36 @@ async function resource(address, { headers = {}, signal, limit = MAX_DOCUMENT, t
         size += chunk.length;
         chunks.push(Buffer.from(chunk));
       }
-    } catch (error) { if (!failed || combined.aborted) throw error; }
+    } catch (error) { if (!failed || combined.aborted) throw withUpstream(error, finalUrl || url); }
     const body = Buffer.concat(chunks);
-    const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec(String(upRes.headers['content-type'] || ''))?.[1] || 'utf-8';
     let text;
+    const charset = /charset\s*=\s*["']?([^;\s"']+)/i.exec(String(upRes.headers['content-type'] || ''))?.[1] || 'utf-8';
     try { text = new TextDecoder(charset).decode(body); } catch { text = body.toString('utf8'); }
     if (failed || /text\/html|text\/plain/i.test(String(upRes.headers['content-type'] || ''))) {
-      assertSourceAccess(text, { status: upRes.statusCode, headers: upRes.headers, url: finalUrl || url });
+      assertSourceResponse(text, { status: upRes.statusCode, headers: upRes.headers, url: finalUrl || url });
     }
-    if (failed) throw new Error(`远端接口返回 HTTP ${upRes.statusCode}`);
     return { body, text, url: finalUrl, headers: upRes.headers };
   } finally { clearTimeout(failureTimer); if (stream !== upRes) stream.destroy(); upRes.destroy(); }
 }
 
 module.exports = { resource };
 
-async function postResource(address, body, { headers = {}, signal, timeout = 20000, contentType = 'application/json' } = {}) {
+async function postResource(address, body, { headers = {}, signal, timeout = 20000, contentType = 'application/json', sameOriginRedirect = false } = {}) {
   const combined = signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
   const requestHeaders = cleanHeaders(headers);
   const multipart = body instanceof FormData;
   if (multipart) delete requestHeaders['content-type']; else requestHeaders['content-type'] = contentType;
-  const response = await fetch(webUrl(address), { method: 'POST', headers: requestHeaders, body: multipart || typeof body === 'string' || body instanceof Uint8Array ? body : JSON.stringify(body), signal: combined, redirect: 'error' });
+  const response = await fetch(webUrl(address), { method: 'POST', headers: requestHeaders, body: multipart || typeof body === 'string' || body instanceof Uint8Array ? body : JSON.stringify(body), signal: combined, redirect: sameOriginRedirect ? 'manual' : 'error' })
+    .catch(error => { throw withUpstream(error, address); });
+  // Some search forms redirect to a results page. Never replay a POST or send its headers to another origin.
+  if (sameOriginRedirect && [302, 303].includes(response.status) && response.headers.has('location')) {
+    await response.body?.cancel();
+    const target = webUrl(response.headers.get('location'), response.url);
+    recordRedirect(address, target, response.status);
+    if (new URL(target).origin !== new URL(response.url).origin) throw withUpstream(new Error('搜索结果跳转到其他站点，已停止请求'), response.url);
+    delete requestHeaders['content-type'];
+    return resource(target, { headers: requestHeaders, signal: combined, maxRedirects: 0 });
+  }
   if (!response.ok) {
     let errorText = '';
     try {
@@ -66,8 +76,7 @@ async function postResource(address, body, { headers = {}, signal, timeout = 200
         errorText = Buffer.concat(parts).toString('utf8');
       }
     } catch {}
-    if (errorText) assertSourceAccess(errorText, { status: response.status, headers: Object.fromEntries(response.headers), url: response.url || webUrl(address) });
-    throw new Error(`远端接口返回 HTTP ${response.status}`);
+    assertSourceResponse(errorText, { status: response.status, headers: Object.fromEntries(response.headers), url: response.url || address });
   }
   const chunks = []; let size = 0;
   for await (const chunk of response.body) {

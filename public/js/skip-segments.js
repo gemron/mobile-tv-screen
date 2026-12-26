@@ -23,7 +23,9 @@
     if(nextSession!==session){session=nextSession;introDone=false;endingDone=false;automaticSeekUntil=0;}
   }
   async function tick() {
-    if(!active()||!settings.enabled||state.status!=='PLAYING'||video.paused||video.readyState<2)return;
+    const mpvMode = Boolean(window.MobileTVMpvActive?.());
+    const ready = mpvMode ? Boolean(window.MobileTVMpvPlaying?.()) : (!video.paused && video.readyState >= 2);
+    if(!active()||!settings.enabled||state.status!=='PLAYING'||!ready)return;
     const p=position(),d=duration();if(!(d>settings.intro+settings.ending+1))return;
     if(!introDone){introDone=true;if(settings.intro>0&&p<settings.intro-.25){automaticSeekUntil=Date.now()+3000;window.MobileTVPlaybackControl?.({action:'seek',position:settings.intro});window.MobileTVUI?.toast(`已跳过片头 ${settings.intro} 秒`);return;}}
     if(!endingDone&&settings.ending>0&&p>=d-settings.ending&&p<d){
@@ -41,7 +43,11 @@
     try{localStorage.setItem(storeKey,JSON.stringify(Object.fromEntries([...entries,[context,next]])));}catch{$('skipStatus').textContent='设置未能保存，请检查浏览器存储。';return;}
     settings=next;introDone=false;endingDone=false;render();$('skipStatus').textContent='已保存';tick();
   });
-  video.addEventListener('seeking',()=>{if(Date.now()<automaticSeekUntil)return;introDone=true;endingDone=settings.ending>0&&position()>=duration()-settings.ending;});
+  function onSeeking() {
+    if(Date.now()<automaticSeekUntil)return;
+    introDone=true;endingDone=settings.ending>0&&position()>=duration()-settings.ending;
+  }
+  video.addEventListener('seeking',onSeeking);
   for(const event of ['timeupdate','playing','loadedmetadata','seeked'])video.addEventListener(event,tick);
-  window.MobileTVSkips={setState};setState(window.MobileTVPlayerState?.());
+  window.MobileTVSkips={setState,onTimeUpdate:tick,onSeeking};setState(window.MobileTVPlayerState?.());
 })();

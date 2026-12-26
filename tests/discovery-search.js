@@ -17,6 +17,9 @@ async function run() {
   const origin = http.createServer(async (req, res) => {
     const url = new URL(req.url, base); seen.push(url); res.setHeader('Content-Type', 'application/json');
     sourceRequests.push(req.headers);
+    if (url.pathname === '/start') return res.writeHead(302, { Location: base.replace('127.0.0.1', 'localhost') + '/middle?sign=hidden' }).end();
+    if (url.pathname === '/middle') return res.writeHead(307, { Location: base + '/blocked?token=hidden' }).end();
+    if (url.pathname === '/blocked') return res.writeHead(403).end('the source ip is forbidden');
     if (url.pathname === '/verification-fixture') {
       res.writeHead(403, { 'Content-Type': 'text/html' });
       res.end('<title>Human Verification</title>'); return;
@@ -40,6 +43,17 @@ async function run() {
   await new Promise(resolve => origin.listen(0, '127.0.0.1', resolve)); base = 'http://127.0.0.1:' + origin.address().port;
   const router = createLibraryRouter({ dataDir: directory });
   try {
+    const parallel = await searchSources(['start', 'blocked'].map(key => ({
+      key, name: key, api: base + '/' + key, type: 1, supported: true,
+    })), 'fixture');
+    const redirected = parallel.errors.find(item => item.siteKey === 'start');
+    assert.deepEqual(redirected.redirects, [
+      { from: '127.0.0.1', to: 'localhost', status: 302 },
+      { from: 'localhost', to: '127.0.0.1', status: 307 },
+    ]);
+    assert.equal(redirected.domain, '127.0.0.1');
+    assert.equal(parallel.errors.find(item => item.siteKey === 'blocked').redirects, undefined);
+    assert.doesNotMatch(JSON.stringify(parallel.errors), /hidden|token=|sign=/);
     const discovery = catalog.describeSite({ api: 'csp_DouDouGuard', type: 3, searchable: 0, ext: { metadataApi: base + '/metadata/', metadataKey: 'fixture' } }, base, 0);
     const home = await catalog.home(discovery); assert.equal(home.classes.length, 7); assert.equal(home.list[0].searchTitle, 'Discovery fixture'); assert.equal(home.filters.movie.length, 4);
     const before = metadataCalls, detail = await catalog.detail(discovery, home.list[0].id); assert.equal(detail.searchTitle, 'Discovery fixture'); assert.equal(metadataCalls, before, 'Metadata cards open without another remote detail request');

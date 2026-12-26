@@ -1,6 +1,7 @@
 const { resource } = require('./http');
 const { json, cleanHeaders, webUrl } = require('./format');
 const { openUpstreamStream, resolveUpstreamHeaders } = require('../services/proxy');
+const { withUpstream } = require('../services/upstreamError');
 const { resolvePage } = require('./adapters/websites');
 
 function variants(value) {
@@ -35,7 +36,7 @@ function parserAddress(prefix, address) {
 async function sniffType(url, headers, signal) {
   const combined = signal ? AbortSignal.any([signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000);
   const defaults=Object.fromEntries(Object.entries(resolveUpstreamHeaders(Object.keys(headers).length?'':url)).map(([key,value])=>[key.toLowerCase(),value]));
-  const { upRes } = await openUpstreamStream(url, { ...defaults,...headers, range: 'bytes=0-4095', 'accept-encoding': 'identity' }, 3, combined);
+  const { upRes, finalUrl } = await openUpstreamStream(url, { ...defaults,...headers, range: 'bytes=0-4095', 'accept-encoding': 'identity' }, 3, combined);
   try {
     if (upRes.statusCode < 200 || upRes.statusCode >= 300) throw new Error(`媒体探测返回 HTTP ${upRes.statusCode}`);
     const type = String(upRes.headers['content-type'] || '').split(';')[0];
@@ -51,6 +52,8 @@ async function sniffType(url, headers, signal) {
       break;
     }
     return '';
+  } catch (error) {
+    throw withUpstream(error, finalUrl, upRes.statusCode);
   } finally { upRes.destroy(); }
 }
 function sameOrigin(a, b) { try { return new URL(a).origin === new URL(b).origin; } catch { return false; } }

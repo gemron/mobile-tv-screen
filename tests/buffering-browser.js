@@ -43,6 +43,16 @@ async function main() {
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=480x270:rate=25:duration=75', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '30', '-g', '50', '-sc_threshold', '0', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_filename', path.join(media, 'seg-%03d.ts'), path.join(media, 'index.m3u8')], { windowsHide: true, timeout: 60000 });
   origin = http.createServer(async (req, res) => {
     if (offline) { blocked++; res.writeHead(503); res.end(); return; }
+    if (req.url === '/index.m3u8?denied') {
+      res.writeHead(302, { Location: 'http://localhost:' + origin.address().port + '/edge.m3u8?sign=private-signature' });
+      res.end();
+      return;
+    }
+    if (req.url.startsWith('/edge.m3u8')) {
+      res.writeHead(403, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end('the source ip is forbidden');
+      return;
+    }
     if (expired && req.url === '/index.m3u8?expired') { res.writeHead(404); res.end(); return; }
     if (manifestUnavailable && req.url === '/index.m3u8?retry') { res.writeHead(503); res.end(); return; }
     const file = path.join(media, path.basename(req.url.split('?')[0]));
@@ -93,7 +103,19 @@ async function main() {
   await waitFor('tvVideo.currentTime > 0 && tvVideo.currentTime < 10 && tvVideo.readyState >= 3 && !tvVideo.paused');
   console.log('PASS: Edge restarted a temporarily unavailable HLS manifest');
 
+  await control({ action: 'cast', url: source + '?denied' });
+  await waitFor('!btnRetryStream.hidden && bufferingPill.querySelector(".error-host-failed")');
+  assert.deepEqual(await evaluate('[...bufferingPill.querySelectorAll("code")].map(el=>el.textContent)'), ['127.0.0.1', 'localhost']);
+  const denial = await evaluate('bufferingPill.innerText');
+  assert.match(denial, /302 跳转/);
+  assert.match(denial, /HTTP 403/);
+  assert.match(denial, /the source ip is forbidden/);
+  assert.doesNotMatch(denial, /private-signature|播放列表已失效/);
+  console.log('PASS: a rejected playlist identifies the final CDN host and reason without exposing the signed URL');
+
   await control({ action: 'cast', url: source + '?expired' });
+  await waitFor('bufferingPill.textContent.includes("HTTP 404")');
+  assert.equal(await evaluate('bufferingPill.querySelector(".error-host")'), null, 'The next session must discard previous redirects');
   await waitFor('!btnRetryStream.hidden && btnRetryStream.getClientRects().length');
   expired = false;
   await evaluate('btnRetryStream.click()');
@@ -115,10 +137,16 @@ async function main() {
   assert.equal(await evaluate('qaMetadata'), before.metadata, 'A volume change must not reload the media');
   offline = false;
   console.log(JSON.stringify({ test: 'HLS origin outage', bufferedAheadSeconds: +ahead.toFixed(1), outageSeconds: 8, playbackAdvancedSeconds: +(after.time - before.time).toFixed(1), newWaitingEvents: after.waiting - before.waiting, confirmedFailedOriginRequests: blocked, resolution: after.width + 'x' + after.height }, null, 2));
+  let sampleRemux = false;
+  receiver.server.on('request', req => {
+    const url = new URL(req.url, base);
+    if (url.pathname === '/api/transcode' && url.searchParams.get('url') === base + '/api/sample-video.mp4') sampleRemux = true;
+  });
   await control({ action: 'cast', url: base + '/api/sample-video.mp4', streamMode: 'transcode' });
-  await waitFor('tvVideo.currentSrc.includes("/api/transcode?") && tvVideo.readyState>=3 && tvVideo.currentTime>0.3 && !tvVideo.paused');
+  await waitFor('MobileTVActiveStreamMode()==="transcode" && tvVideo.readyState>=3 && tvVideo.currentTime>0.3 && !tvVideo.paused');
+  assert.ok(sampleRemux, 'The sample must use the actual remux endpoint, including with MediaSource blob URLs');
   await control({ action: 'seek', position: 4 });
-  await waitFor('tvVideo.currentTime + Number(new URL(tvVideo.currentSrc).searchParams.get("start") || 0) > 4.5 && !tvVideo.paused');
+  await waitFor('MobileTVPlaybackPosition() > 4.5 && !tvVideo.paused');
   const status = await (await fetch(base + '/api/status')).json();
   assert.ok(status.state.position >= 4, 'Server telemetry keeps the absolute remux playhead');
   console.log('PASS: real Edge HLS buffers through an 8-second origin outage; remux playback and seeking work');

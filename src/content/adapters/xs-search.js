@@ -26,11 +26,13 @@ async function radio(site, id, page, keyword, signal) {
   if (data.errors?.length) throw new Error('蜻蜓接口未返回电台列表');
   let result = keyword ? data.data?.searchResultsPage?.searchData : data.data?.radioPage?.contents;
   if (typeof result === 'string') result = json(result);
-  const items = rows(result?.items || result?.channel_live || result).map(row => ({ vod_id: String(row.id), vod_name: row.title, vod_pic: row.imgUrl || row.cover, vod_remarks: row.desc || row.description }));
-  return { class: radioClasses, list: items, page, pagecount: items.length >= 12 ? page + 1 : page };
+  const items = rows(result?.items || result?.channel_live || result).filter(row => row?.title && /^\d+$/.test(row.id)).map(row => ({ vod_id: String(row.id), vod_name: row.title, vod_pic: row.imgUrl || row.cover, vod_remarks: row.desc || row.description }));
+  const total = Number(data.data?.searchResultsPage?.numFound);
+  const more = items.length >= (keyword ? 15 : 12);
+  return { class: radioClasses, list: items, page, pagecount: total > 0 ? Math.ceil(total / 15) : more ? page + 1 : page };
 }
 async function list(site, { id = '', page = 1, keyword = '' } = {}, signal) {
-  page = Math.max(1, Math.min(10000, Number(page) || 1));
+  page = Math.max(1, Math.min(10000, Math.floor(Number(page) || 1)));
   if (site.plugin === 'QingtingFM') return radio(site, id, page, keyword, signal);
   if (!keyword && site.plugin !== 'Jike') return { class: [], list: [], page: 1, pagecount: 1, notice: '输入片名搜索网盘分享；播放时使用你自己的网盘账号。' };
   let data, items, classes = [];
@@ -47,6 +49,12 @@ async function list(site, { id = '', page = 1, keyword = '' } = {}, signal) {
   }
   if (data?.success === false || data?.code && ![0,1,200].includes(Number(data.code))) throw new Error(clean(data.message || data.msg || '搜索接口暂不可用'));
   const found = rows(items).map(share).filter(Boolean);
+  // Both endpoints return a complete keyword result without a page parameter.
+  // Paginate before normalizeCatalog's 500-item limit to retain the later rows.
+  if (site.plugin === 'GuiGui' || site.plugin === 'Baiku') {
+    const size = 50;
+    return { class: classes, list: found.slice((page - 1) * size, page * size), page, pagecount: Math.max(1, Math.ceil(found.length / size)), total: found.length };
+  }
   return { class: classes, list: found, page, pagecount: Number(data?.data?.total_pages) || (found.length >= 15 ? page + 1 : page) };
 }
 async function detail(site, id, signal) {
@@ -59,7 +67,7 @@ async function detail(site, id, signal) {
 async function resolve(site, episode, signal) {
   if (site.plugin === 'QingtingFM') {
     if (!/^\d+$/.test(episode.id)) throw new Error('电台编号无效');
-    return { url: 'https://lhttp-hw.qtfm.cn/live/' + episode.id + '/64k.mp3', parse: 0, isLive: true, header: site.headers };
+    return { url: 'https://lhttp-hw.qtfm.cn/live/' + episode.id + '/64k.mp3', parse: 0, format: 'mp3', isLive: true, header: site.headers };
   }
   return cloud.resolve(site, episode, signal);
 }

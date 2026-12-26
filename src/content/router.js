@@ -1,11 +1,24 @@
 const express = require('express');
 const { Library } = require('./library');
+const { sourceError } = require('../services/upstreamError');
 
 function createLibraryRouter(options) {
   const router = express.Router(), library = new Library(options);
   const task = handler => async (req, res) => {
     try { const result = await handler(req, res); if (!res.destroyed) res.json(result); }
-    catch (error) { if (!res.destroyed) res.status(error.status || (error.name === 'AbortError' ? 409 : 502)).json({ error: error.name === 'AbortError' ? '操作已取消或被新的请求替代' : error.message, ...(error.code === 'SOURCE_REGION_BLOCKED' ? { code: error.code } : {}), ...(error.capacityLimited?{capacityLimited:true}:{}),...(error.verifyUrl ? { verifyUrl: error.verifyUrl } : {}),...(error.requiresSave ? {requiresSave:true,saveFile:{...error.saveFile,cleanupMode:library.cloud.cleanup.mode}} : {}) }); }
+    catch (error) {
+      if (res.destroyed) return;
+      const cancelled = error.name === 'AbortError';
+      const key = req.query.site || req.body?.siteKey || (req.path === '/next' && library.playback?.siteKey);
+      const site = key && library.sites.find(item => item.key === key);
+      res.status(error.status || (cancelled ? 409 : 502)).json({
+        ...(cancelled ? { error: '操作已取消或被新的请求替代' } : sourceError(error, site?.api)),
+        ...(error.code === 'SOURCE_REGION_BLOCKED' ? { code: error.code } : {}),
+        ...(error.capacityLimited ? { capacityLimited: true } : {}),
+        ...(error.verifyUrl ? { verifyUrl: error.verifyUrl } : {}),
+        ...(error.requiresSave ? { requiresSave: true, saveFile: { ...error.saveFile, cleanupMode: library.cloud.cleanup.mode } } : {}),
+      });
+    }
   };
   const cancelableTask = handler => task(async (req, res) => {
     const controller = new AbortController(), cancel = () => { if (!res.writableEnded) controller.abort(); };
@@ -68,7 +81,7 @@ function createLibraryRouter(options) {
       else timer ||= setTimeout(flush, 60);
     };
     try { await library.searchAll(req.query.keyword, { scope: req.query.scope, signal: controller.signal, onProgress: send }); }
-    catch (error) { if (!controller.signal.aborted) send({ done: true, error: error.message }); }
+    catch (error) { if (!controller.signal.aborted) send({ done: true, ...sourceError(error) }); }
     finally { clearTimeout(timer); res.off('close', abort); if (!res.destroyed) res.end(); }
   });
   router.get('/channels', cancelableTask(async (req, signal) => ({ channels: (await library.channels(req.query.source, req.query.refresh === '1', signal)).map(({ id, name, group, logo, urls }) => ({ id, name, group, logo, lines: urls.length })) })));

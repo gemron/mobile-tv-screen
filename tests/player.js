@@ -12,6 +12,10 @@ assert.equal(castState.getSnapshot().status,'IDLE','Telemetry already in flight 
 assert.equal(castState.getSnapshot().position,0);
 assert.equal(castState.getSnapshot().duration,0);
 const timedSession=castState.setMedia({url:'https://fixture.test/video.mp4',autoPlay:false});
+castState.setDisplayOptions({ playbackRate: 1.25 });
+castState.play('Test');
+castState.pause('Test');
+assert.equal(castState.play('Test').playbackRate, 1.25, 'Resuming the same video keeps the selected rate');
 castState.setMediaDuration({sessionId:timedSession.sessionId-1,duration:99});assert.equal(castState.getSnapshot().duration,0,'An old probe cannot change the current movie duration');
 castState.setMediaDuration({sessionId:timedSession.sessionId,duration:Infinity});assert.equal(castState.getSnapshot().duration,0);
 castState.setMediaDuration({sessionId:timedSession.sessionId,duration:600});assert.equal(castState.getSnapshot().metadata.duration,600);
@@ -19,7 +23,7 @@ castState.stop('Test');
 
 // Run the actual TV script with browser boundaries stubbed. Inspect the URL
 // handed to the media engine rather than duplicating the routing implementation.
-function createPlayer({ hls = false, now = () => performance.now(), origin = 'http://127.0.0.1:8080', doubleClickMs, fetch = () => new Promise(() => {}) } = {}) {
+function createPlayer({ hls = false, mpv = null, remuxPlayer = null, now = () => performance.now(), origin = 'http://127.0.0.1:8080', doubleClickMs, fetch = () => new Promise(() => {}) } = {}) {
   const elements = new Map();
   const intervals = [];
   const hlsSources = [];
@@ -54,7 +58,7 @@ function createPlayer({ hls = false, now = () => performance.now(), origin = 'ht
     },
     addEventListener(event, handler) { documentEvents[event] = handler; },
     querySelector() { return null; },
-    documentElement: { requestFullscreen() { fullscreenCalls += 1; document.fullscreenElement = this; return Promise.resolve(); } },
+    documentElement: { classList: makeElement().classList, requestFullscreen() { fullscreenCalls += 1; document.fullscreenElement = this; return Promise.resolve(); } },
     exitFullscreen() { fullscreenCalls += 1; document.fullscreenElement = null; return Promise.resolve(); },
   };
   class FakeWebSocket {
@@ -77,7 +81,7 @@ function createPlayer({ hls = false, now = () => performance.now(), origin = 'ht
   }
   const context = vm.createContext({
     document,
-    window: { addEventListener() {}, mobileTVDoubleClickMs: doubleClickMs, ...(hls ? { Hls: FakeHls } : {}) },
+    window: { addEventListener() {}, mobileTVMpv: mpv, mobileTVDoubleClickMs: doubleClickMs, ...(hls ? { Hls: FakeHls } : {}), ...(remuxPlayer ? { MobileTVRemuxPlayer: remuxPlayer } : {}) },
     location: new URL(origin),
     URL,
     AbortController,
@@ -389,6 +393,50 @@ keyboard.press(' ', { target: { closest() { return {}; } } });
 assert.strictEqual(keyboard.sent.length, count, 'typing, browser shortcuts and native control activation must remain untouched');
 const idleKeyboard = createPlayer();
 assert.strictEqual(idleKeyboard.press('ArrowLeft').prevented, false);
+const liveKeys = createPlayer();
+liveKeys.cast(phoneVideo, 'auto', 'video', { metadata: { isLive: true } });
+assert.equal(liveKeys.press('ArrowRight').prevented, false);
+assert.equal(liveKeys.sent.some(m => m.data?.action === 'seek'), false);
+
+const nativeLoads = [], nativeCommands = [];
+let notifyMpv;
+const nativePlayer = createPlayer({ mpv: {
+  available: true, onEvent(fn) { notifyMpv = fn; }, stop() {}, setProperty() {},
+  load(url, options) { nativeLoads.push(options); return Promise.resolve({ error: 'success' }); },
+  command(...args) { nativeCommands.push(args); },
+} });
+nativePlayer.cast(phoneVideo, 'auto', 'video', { startPosition: 35 });
+assert.equal(nativeLoads[0].start, 35, 'Automatic units greater than one start at absolute seconds');
+assert.equal(nativeLoads[0].detail, false, 'Native video starts without sharpening');
+notifyMpv({ event: 'file-loaded' });
+notifyMpv({ event: 'property-change', name: 'time-pos', data: 48 });
+nativePlayer.cast(phoneVideo, 'direct');
+assert.equal(nativeLoads[1].start, 48, 'Changing connection keeps the latest position, not the initial resume point');
+nativePlayer.cast(phoneVideo, 'auto', 'video', { sessionId: 2, startPosition: 0.25 });
+notifyMpv({ event: 'file-loaded' });
+notifyMpv({ event: 'property-change', name: 'duration', data: 120 });
+notifyMpv({ event: 'property-change', name: 'duration', data: 124 });
+assert.deepEqual(nativeCommands, [['seek', 30, 'absolute+exact']], 'Apply a proportional native resume only once');
+nativePlayer.cast(phoneVideo, 'auto', 'video', { sessionId: 3, metadata: { isLive: true }, startPosition: 33, startPositionUnit: 'seconds' });
+assert.equal(nativeLoads.at(-1).start, 0, 'Live playback ignores stored positions');
+
+(async () => {
+  const changes = [];
+  const player = createPlayer({ mpv: {
+    available: true, onEvent() {}, stop() {}, setProperty() {}, load: async () => ({ error: 'success' }),
+    togglePip: async active => { changes.push(active); return { active }; },
+  } });
+  player.cast(phoneVideo);
+  const toggle = player.elements.get('btnPip').listeners.click;
+  await toggle();
+  player.cast(phoneVideo, 'transcode');
+  await toggle();
+  assert.deepEqual(changes, [true, false], 'Leaving native PiP after switching engines restores the desktop window');
+  player.cast(phoneVideo);
+  await toggle();
+  player.cast('', 'auto', 'video', { status: 'IDLE' });
+  assert.deepEqual(changes, [true, false, true, false], 'Stopping playback exits the compact always-on-top window');
+})().catch(err => { console.error(err); process.exitCode = 1; });
 assert.strictEqual(idleKeyboard.sent.length, 0, 'playback shortcuts must not send commands while idle');
 keyboardVideo.videoWidth = 1920;
 keyboardVideo.videoHeight = 1080;
@@ -548,6 +596,8 @@ seekReuse.elements.get('seekSlider').value = 300;
 seekReuse.elements.get('seekSlider').listeners.input();
 assert.equal(seekReuse.elements.get('seekPlayed').style.width, '2%', 'The preview thumb must not paint over the buffered range');
 assert.equal(seekReuseVideo.loadCalls, seekReuseLoads, 'Dragging previews the target without restarting downloads for every pointer movement');
+seekReuse.elements.get('seekSlider').listeners.pointercancel();
+assert.equal(seekReuse.elements.get('seekSlider').value, 12, 'A cancelled drag restores the current position');
 seekReuseVideo.seekable = { length: 1, start: () => 0, end: () => 0 };
 seekReuse.seek(15);
 assert.equal(new URL(seekReuseVideo.src, 'http://localhost').searchParams.get('start'), '15', 'Native streaming with no seekable interval must reopen at the requested time');
@@ -621,3 +671,89 @@ clicks.dblclick({ target: slowVideo });
 slowMouse.advanceTimers(1050);
 assert.equal(slowMouse.fullscreenCalls, 1);
 assert.equal(slowMouse.sent.filter(message => message.type === 'control').length, 0);
+
+// Exercise the VOD loader independently of the controller's own scheduling.
+{
+  const window = {}, requests = [];
+  let now = 0;
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../public/js/hls-buffer.js'), 'utf8'),
+    { window, URL, location: new URL('http://localhost/'), performance: { now: () => now } });
+  class Loader {
+    load(context, config, callbacks) {
+      requests.push(context.frag.sn);
+      if (context.frag.sn === 0) callbacks.onSuccess();
+    }
+    destroy() {}
+  }
+  const initial = [0, 1, 2].map(sn => ({ sn, duration: 4, type: 'main', url: '/api/proxy?url=' + sn }));
+  for (const [label, options, expected] of [
+    ['simple VOD', {}, 3], ['live playlist', { live: true }, 1], ['adaptive', { levels: [{}, {}] }, 1],
+    ['separate audio', { audioTracks: [{}] }, 1], ['low latency', { partList: [{}] }, 1],
+    ['range', { next: { byteRange: [0, 512] } }, 1], ['encrypted', { next: { encrypted: true } }, 1],
+    ['discontinuity', { next: { cc: 2 } }, 1], ['external link', { next: { url: 'https://other.example/1.ts' } }, 1],
+  ]) {
+    requests.length = 0;
+    const buffer = window.MobileTVHlsBuffer.create({ DefaultConfig: { loader: Loader } });
+    const engine = { config: {}, levels: options.levels || [{}], audioTracks: options.audioTracks || [] };
+    const fragments = [initial[0], { ...initial[1], ...options.next }, initial[2]];
+    buffer.setLevel(engine, { live: !!options.live, fragments, partList: options.partList });
+    new buffer.config.fLoader().load({ frag: fragments[0], url: fragments[0].url }, {}, { onSuccess() {} });
+    assert.equal(requests.length, expected, label);
+    if (label === 'simple VOD') {
+      buffer.loaded(initial[0], 12 * 1024 * 1024);
+      assert.ok(engine.config.maxMaxBufferLength < 30, 'High bitrate limits forward memory');
+      engine.config.maxMaxBufferLength = 15;
+      buffer.loaded(initial[0], 512);
+      assert.equal(engine.config.maxMaxBufferLength, 15, 'Respect player quota pressure');
+      for (const cache of ['HIT', 'MISS', 'COALESCED']) {
+        const handlers = {};
+        buffer.config.xhrSetup({ status: 200, responseURL: 'http://localhost/api/proxy', getResponseHeader: () => cache,
+          addEventListener: (event, fn) => { handlers[event] = fn; } }, '', { frag: initial[0] });
+        handlers.progress({ loaded: 3000 }); handlers.load({ loaded: 5000 });
+      }
+      now += 1000;
+      assert.equal(buffer.speed(), 5000, 'Cache reads and overlapping progress/load events do not inflate throughput');
+      now += 5000;
+      assert.equal(buffer.speed(), 0);
+    }
+    buffer.destroy();
+  }
+  console.log('PASS: VOD preloading excludes live, encrypted, adaptive and byte-range streams; bitrate bounds and transfer measurements hold');
+}
+// Verify non-MKV VOD remux/syncAudio playback uses MobileTVRemuxPlayer so seeks
+// reuse the prepared server reserve instead of restarting FFmpeg on every jump.
+{
+  const opens = [], preparedSeeks = [];
+  let fakeOffset = 0;
+  const fakeRemux = {
+    open(video, url, duration) {
+      opens.push({ url, duration });
+      return {
+        get offset() { return fakeOffset; },
+        seekPrepared(relative, ranges, base) {
+          preparedSeeks.push({ relative, ranges, base });
+          return ranges.some(([start, end]) => start <= relative + base && relative + base < end);
+        },
+        destroy() {},
+      };
+    },
+  };
+  const mp4Mse = createPlayer({ remuxPlayer: fakeRemux });
+  const mp4Video = mp4Mse.cast('/movie.mp4', 'transcode', 'video', { duration: 600, startPosition: 100, startPositionUnit: 'seconds', metadata: { mimeType: 'video/mp4', duration: 600 } });
+  assert.equal(opens.length, 1, 'MP4 VOD transcode/syncAudio must attach MobileTVRemuxPlayer when available');
+  const reqId = new URL(opens[0].url, 'http://localhost').searchParams.get('requestId');
+  assert.equal(opens[0].duration, 500);
+  fakeOffset = 5.5;
+  mp4Video.currentTime = 5.5;
+  mp4Video.buffered = { length: 1, start: () => 5.5, end: () => 17.5 };
+  mp4Video.seekable = { length: 1, start: () => 0, end: () => 505.5 };
+  mp4Mse.progress({ sessionId: 1, remuxBuffer: { active: true, buffers: [{ requestId: reqId, start: 100, ranges: [[0, 120]] }] } });
+  mp4Mse.seek(145);
+  assert.equal(opens.length, 1, 'Forward seek within the prepared remux reserve must not reopen FFmpeg');
+  assert.equal(preparedSeeks.length, 1);
+  assert.equal(preparedSeeks[0].relative, 45);
+  mp4Mse.seek(108);
+  assert.equal(opens.length, 1, 'Backward seek within MSE buffered range must reuse the existing stream');
+  assert.equal(mp4Video.currentTime, 13.5, 'Backward seek translates absolute position into the shifted MSE timeline');
+  console.log('PASS: MP4 VOD remux/syncAudio attaches MobileTVRemuxPlayer, translates preroll offsets, and reuses prepared ranges on seeks');
+}

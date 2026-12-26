@@ -17,10 +17,26 @@ async function run() {
   const media = path.join(sandbox, 'media'); fs.mkdirSync(media);
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25:duration=12', '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '28', '-g', '50', '-sc_threshold', '0', '-hls_time', '2', '-hls_playlist_type', 'vod', '-hls_segment_filename', path.join(media, 'seg-%03d.ts'), path.join(media, 'master.m3u8')], { windowsHide: true, timeout: 60000 });
   let originBase;
+  let redirectTest = '';
   const pendingSearch = [];
   const header = { 'User-Agent': 'DesktopNative/1.0', Referer: 'https://fixture.test/watch' };
   origin = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://fixture');
+    if (redirectTest && ((url.pathname === '/api' && url.searchParams.get('wd') === '拒绝请求') ||
+        (url.pathname === '/quality' && (url.searchParams.has('ids') || url.searchParams.has('play'))))) {
+      res.writeHead(302, { Location: originBase.replace('127.0.0.1', 'localhost') + '/signed?token=private-token' });
+      res.end(); return;
+    }
+    if (url.pathname === '/signed') {
+      if (redirectTest === 'play') {
+        res.end(JSON.stringify({ url: originBase.replace('127.0.0.1', 'localhost.') + '/forbidden.m3u8?sign=private-signature', parse: 0 }));
+      } else {
+        res.writeHead(403);
+        res.end('Access denied at https://fixture.invalid/watch?token=private-token');
+      }
+      return;
+    }
+    if (url.pathname === '/forbidden.m3u8') { res.writeHead(403); res.end('the source ip is forbidden'); return; }
     if (url.pathname === '/poster.png') { assert.equal(req.headers.referer, undefined, 'Poster requests do not inherit a foreign application referrer'); res.setHeader('Content-Type', 'image/png'); res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jhXcAAAAASUVORK5CYII=', 'base64')); return; }
     if (url.pathname === '/config') {
       const ext = { siteUrl: originBase + '/api', type: 1, categories: ['电影', '剧集'] };
@@ -34,6 +50,11 @@ async function run() {
     }
     if(url.pathname==='/slow'){const ranking=url.searchParams.get('wd')==='rank fixture';const pending={ranking,closed:false,release:()=>{if(!res.destroyed)res.end(JSON.stringify({list:[{vod_id:'slow',vod_name:ranking?'Rank Fixture':'Slow result'}]}));}};res.on('close',()=>{pending.closed=true;});pendingSearch.push(pending);return;}
     if (url.pathname === '/api') {
+      if (url.searchParams.get('wd') === '拒绝请求') {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ message: 'Access denied at https://fixture.invalid/watch?token=private-token' }));
+        return;
+      }
       const video = { vod_id: '1', vod_name: '独立点播测试', vod_remarks: '全 2 集', type_name: '电影', vod_year: '2026', vod_content: '本地合成测试片源，用于验证电脑独立播放。', vod_play_from: '原画线路', vod_play_url: `第 1 集$${originBase}/media/master.m3u8?ep=1#第 2 集$${originBase}/media/master.m3u8?ep=2` };
       video.vod_actor='Fixture Actor / Guest';if(url.searchParams.get('wd')==='rank fixture')video.vod_name='rank fixture extra';
       video.vod_pic='https://gimg0.baidu.com/gimg/app=2001&fmt=jpeg&src='+encodeURIComponent(originBase+'/poster.png');
@@ -78,11 +99,64 @@ async function run() {
   await browser.wait('document.querySelectorAll(".vod-card").length===1');
   assert.equal(await browser.evaluate('document.querySelectorAll("#libraryCategories button").length'), 3);
   assert.equal(await browser.evaluate('document.documentElement.scrollWidth <= innerWidth'), true, 'Library layout fits viewport');
+  await browser.evaluate(`
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+      writeText: async value => { window.copiedText = value; }
+    } });
+    librarySearch.value = '拒绝请求';
+    librarySearchForm.requestSubmit();
+  `);
+  await browser.wait('libraryStatus.textContent.includes("HTTP 403") && libraryStatus.querySelector("code")?.textContent === "127.0.0.1"');
+  await browser.click('#libraryStatus .error-actions button');
+  assert.equal(await browser.evaluate('window.copiedText'), '127.0.0.1');
+  redirectTest = 'search';
+  await browser.evaluate('librarySearchAll.checked = true; librarySearchForm.requestSubmit()');
+  await browser.wait('document.querySelector("#librarySearchErrors li") && document.querySelector("#libraryResults .vod-card")');
+  await browser.click('#librarySearchErrors summary');
+  await browser.wait('librarySearchErrors.innerText.includes("302 跳转")');
+  await browser.click('#librarySearchErrors .error-host:nth-child(2) button');
+  assert.equal(await browser.evaluate('window.copiedText'), 'localhost');
+  await browser.click('#librarySearchErrors .error-actions > button:last-child');
+  const copied = await browser.evaluate('window.copiedText');
+  assert.match(copied, /原生点播示例\n.*HTTP 403.*Access denied.*\n请求域名 +127\.0\.0\.1\n302 跳转 +localhost（失败）$/);
+  assert.doesNotMatch(copied, /private-token|fixture\.invalid/);
+  redirectTest = '';
+  await browser.evaluate('librarySearchAll.checked = false; libraryResetSearch.click()');
+  await browser.wait('!document.getElementById("librarySearchErrors") && !libraryStatus.querySelector(".error-actions")');
+  console.log('PASS: search errors retain good results, copy just the host or the redacted error, and clear on reset');
   await browser.evaluate('librarySearch.value="连贯搜索";librarySearchForm.requestSubmit()');await browser.wait('!libraryResetSearch.hidden && librarySearchHint.textContent.includes("连贯搜索")');
   await browser.wait('!librarySearchHistory.hidden && document.querySelector(".search-history-term")?.textContent==="连贯搜索"');
   await browser.evaluate('librarySite.value="quality";librarySite.dispatchEvent(new Event("change"))');await browser.wait('document.querySelector(".vod-card")?.title==="Rendition fixture"');
   assert.equal(await browser.evaluate('librarySearch.value==="连贯搜索" && !librarySearchAll.checked && libraryCategories.hidden'),true,'Source switches retain the submitted keyword and apply the current-source scope');
-  await browser.click('#libraryResetSearch');await browser.wait('librarySearch.value==="" && libraryResetSearch.hidden && !libraryCategories.hidden');
+  await browser.click('#libraryResetSearch');await browser.wait('librarySearch.value==="" && libraryResetSearch.hidden && !libraryCategories.hidden && document.querySelector(".vod-card")?.title==="Rendition fixture"');
+  redirectTest = 'detail';
+  await browser.evaluate('document.querySelector(".vod-card").click()');
+  await browser.wait('libraryDetail.open && libraryDetailStatus.textContent.includes("302 跳转")');
+  await browser.click('#libraryDetailStatus .error-host:nth-child(2) button');
+  assert.equal(await browser.evaluate('window.copiedText'), 'localhost');
+  redirectTest = '';
+  await browser.click('#libraryDetailStatus .btn');
+  await browser.wait('libraryEpisodes.querySelector(".episode-button") && !libraryDetailStatus.querySelector(".error-actions")');
+  redirectTest = 'play';
+  await browser.click('.episode-button');
+  await browser.wait('bufferingPill.innerText.includes("HTTP 403") && bufferingPill.innerText.includes("302 跳转")');
+  assert.deepEqual(await browser.evaluate('[...bufferingPill.querySelectorAll("code")].map(el=>el.textContent)'), ['127.0.0.1', 'localhost', 'localhost.']);
+  await browser.click('#bufferingPill .error-host:nth-child(2) button');
+  assert.equal(await browser.evaluate('window.copiedText'), 'localhost');
+  await browser.click('#bufferingPill .error-actions > button');
+  assert.equal(await browser.evaluate('window.copiedText'), '127.0.0.1\nlocalhost\nlocalhost.');
+  await browser.click('#bufferingPill .error-actions > button:last-child');
+  assert.doesNotMatch(await browser.evaluate('window.copiedText'), /private-|sign=|token=|https?:/);
+  for (const width of [360, 1440]) {
+    await browser.viewport(width, 850);
+    assert.equal(await browser.evaluate('[...bufferingPill.querySelectorAll(".error-host")].every(el=>el.scrollWidth<=el.clientWidth+1 && el.getBoundingClientRect().right<=innerWidth)'), true);
+    await browser.screenshot(path.resolve('data','ui-previews','redirect-error-' + width + '.png'));
+  }
+  await browser.viewport(1440,1000);
+  redirectTest = '';
+  await browser.evaluate('delete navigator.clipboard; btnStopCast.click()');
+  await browser.wait('!document.body.classList.contains("casting-active")');
+  console.log('PASS: redirect domains survive episode resolution, copy independently or together, and fit narrow layouts');
   await browser.click('.search-history-term');await browser.wait('librarySearch.value==="连贯搜索" && !libraryResetSearch.hidden');
   await browser.click('#libraryClearSearchHistory');await browser.wait('librarySearchHistory.hidden');
   await browser.click('#libraryResetSearch');await browser.wait('librarySearch.value==="" && libraryResetSearch.hidden && !libraryCategories.hidden');
