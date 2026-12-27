@@ -51,6 +51,7 @@ type segEntry struct {
 
 type segPlaylist struct {
 	id      uint64
+	base    *url.URL
 	scope   string
 	urls    []string
 	keys    []string
@@ -259,6 +260,7 @@ func (s *SegmentCache) RegisterPlaylist(content, baseURL, scope string, headers 
 	}
 	pl := &segPlaylist{
 		id:      s.listSeq,
+		base:    base,
 		scope:   scope,
 		urls:    urls,
 		keys:    make([]string, len(urls)),
@@ -374,7 +376,8 @@ func (s *SegmentCache) triggerPrefetch(key string) {
 		if until, failed := s.failedUntil[targetKey]; failed && until.After(now) {
 			continue
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+		// Do not let a stalled response body pin a speculative slot forever.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		fill := &segFill{
 			key:      targetKey,
 			prefetch: true,
@@ -385,6 +388,10 @@ func (s *SegmentCache) triggerPrefetch(key string) {
 		s.prefetching++
 		targetURL := pl.urls[i]
 		hdrs := pl.headers.Clone()
+		if target, err := url.Parse(targetURL); err != nil || !strings.EqualFold(pl.base.Scheme, target.Scheme) || !strings.EqualFold(pl.base.Host, target.Host) {
+			hdrs.Del("Authorization")
+			hdrs.Del("Cookie")
+		}
 		go s.runPrefetch(ctx, fill, targetURL, hdrs)
 	}
 }
@@ -542,6 +549,7 @@ func (s *SegmentCache) storeEntryLocked(key string, body []byte, hdrs http.Heade
 }
 
 func (s *SegmentCache) runPrefetch(ctx context.Context, fill *segFill, rawURL string, hdrs http.Header) {
+	defer fill.cancel()
 	var stored *segEntry
 	var finalErr error
 	defer func() {
@@ -834,7 +842,9 @@ func (s *SegmentCache) ServeSegment(w http.ResponseWriter, r *http.Request, rawU
 		}
 	}
 
-	if eligible {
+	// Following a no-store, oversized or failed segment, speculative downloads
+	// could be discarded and fetched a second time on the playback path.
+	if storedEntry != nil {
 		s.triggerPrefetch(key)
 	}
 }

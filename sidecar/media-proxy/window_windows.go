@@ -3,6 +3,7 @@
 package main
 
 import (
+	"sync"
 	"syscall"
 	"unsafe"
 )
@@ -29,17 +30,17 @@ const (
 )
 
 var (
-	user32                         = syscall.NewLazyDLL("user32.dll")
-	procSetProcessDpiAwarenessCtx  = user32.NewProc("SetProcessDpiAwarenessContext")
-	procSetProcessDPIAware         = user32.NewProc("SetProcessDPIAware")
-	procEnumWindows                = user32.NewProc("EnumWindows")
-	procGetWindowThreadPID         = user32.NewProc("GetWindowThreadProcessId")
-	procIsWindow                   = user32.NewProc("IsWindow")
-	procGetWindowLongPtrW          = user32.NewProc("GetWindowLongPtrW")
-	procSetWindowLongPtrW          = user32.NewProc("SetWindowLongPtrW")
-	procSetWindowPos               = user32.NewProc("SetWindowPos")
-	procGetClassNameW              = user32.NewProc("GetClassNameW")
-	procEnableWindow               = user32.NewProc("EnableWindow")
+	user32                        = syscall.NewLazyDLL("user32.dll")
+	procSetProcessDpiAwarenessCtx = user32.NewProc("SetProcessDpiAwarenessContext")
+	procSetProcessDPIAware        = user32.NewProc("SetProcessDPIAware")
+	procEnumWindows               = user32.NewProc("EnumWindows")
+	procGetWindowThreadPID        = user32.NewProc("GetWindowThreadProcessId")
+	procIsWindow                  = user32.NewProc("IsWindow")
+	procGetWindowLongPtrW         = user32.NewProc("GetWindowLongPtrW")
+	procSetWindowLongPtrW         = user32.NewProc("SetWindowLongPtrW")
+	procSetWindowPos              = user32.NewProc("SetWindowPos")
+	procGetClassNameW             = user32.NewProc("GetClassNameW")
+	procEnableWindow              = user32.NewProc("EnableWindow")
 )
 
 func init() {
@@ -53,28 +54,44 @@ func init() {
 	}
 }
 
+// NewCallback reserves a permanent slot. EnumWindows runs synchronously, so
+// serialize searches and reuse a single callback even across long sessions.
+var windowSearch struct {
+	sync.Mutex
+	found uintptr
+}
+
+var enumMpvWindow = syscall.NewCallback(func(hwnd, pid uintptr) uintptr {
+	if !isMpvWindow(hwnd, uint32(pid)) {
+		return 1
+	}
+	windowSearch.found = hwnd
+	return 0
+})
+
+func isMpvWindow(hwnd uintptr, pid uint32) bool {
+	if hwnd == 0 || pid == 0 {
+		return false
+	}
+	var winPID uint32
+	procGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&winPID)))
+	if winPID != pid {
+		return false
+	}
+	var buf [64]uint16
+	n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
+	return syscall.UTF16ToString(buf[:n]) == "mpv"
+}
+
 func findProcessWindow(pid uint32) uintptr {
 	if pid == 0 {
 		return 0
 	}
-	var found uintptr
-	cb := syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
-		var winPID uint32
-		procGetWindowThreadPID.Call(hwnd, uintptr(unsafe.Pointer(&winPID)))
-		if winPID != pid {
-			return 1
-		}
-		buf := make([]uint16, 64)
-		n, _, _ := procGetClassNameW.Call(hwnd, uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)))
-		cls := syscall.UTF16ToString(buf[:n])
-		if cls == "mpv" {
-			found = hwnd
-			return 0
-		}
-		return 1
-	})
-	procEnumWindows.Call(cb, 0)
-	return found
+	windowSearch.Lock()
+	defer windowSearch.Unlock()
+	windowSearch.found = 0
+	procEnumWindows.Call(enumMpvWindow, uintptr(pid))
+	return windowSearch.found
 }
 
 func isValidWindow(hwnd uintptr) bool {
@@ -89,7 +106,7 @@ func syncOverlayWindow(ownerHwnd uintptr, childPID uint32, childHwnd uintptr, x,
 	if !isValidWindow(ownerHwnd) {
 		return 0, false
 	}
-	if !isValidWindow(childHwnd) {
+	if !isMpvWindow(childHwnd, childPID) {
 		childHwnd = findProcessWindow(childPID)
 	}
 	if !isValidWindow(childHwnd) {
@@ -125,6 +142,9 @@ func syncOverlayWindow(ownerHwnd uintptr, childPID uint32, childHwnd uintptr, x,
 	if nextStyle != style || nextEx != exStyle {
 		flags |= swpFrameChanged
 	}
-	procSetWindowPos.Call(childHwnd, ownerHwnd, uintptr(x), uintptr(y), uintptr(w), uintptr(h), flags)
+	ok, _, _ := procSetWindowPos.Call(childHwnd, ownerHwnd, uintptr(x), uintptr(y), uintptr(w), uintptr(h), flags)
+	if ok == 0 {
+		return 0, false
+	}
 	return childHwnd, true
 }

@@ -61,6 +61,54 @@ func authHeaders(token string, upstream map[string]string) http.Header {
 	return h
 }
 
+func TestResolutionBudgets(t *testing.T) {
+	c := NewOriginalCache(CacheConfig{})
+	defer c.Close()
+	c.SetMedia("movie", "PLAYING")
+	for _, tc := range []struct {
+		w, h   int
+		name   string
+		budget int64
+	}{
+		{426, 240, "标清", 32}, {854, 480, "标清", 32}, {720, 1280, "720p", 64},
+		{1920, 1080, "1080p", 128}, {2560, 1440, "2K", 256}, {2160, 3840, "4K", 512}, {7680, 4320, "8K", 512},
+	} {
+		c.SetPlaybackInfo(tc.w, tc.h, 120, "movie")
+		if c.profile != tc.name || c.maxBytes != tc.budget*mib || c.ahead <= 0 || (c.ahead+int64(c.parallel))*c.blockBytes > c.maxBytes {
+			t.Fatalf("%dx%d: unexpected budget: %+v", tc.w, tc.h, c.Stats())
+		}
+	}
+	c.SetMedia("next", "PLAYING")
+	if c.SetPlaybackInfo(7680, 4320, 120, "movie") || c.maxBytes != defaultMaxBytes {
+		t.Fatal("new session inherited the previous budget")
+	}
+}
+
+func TestReadAheadUsesNearestBlocksAndReservesDemand(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	}))
+	defer upstream.Close()
+	c := NewOriginalCache(CacheConfig{Parallel: 8, Ahead: 64})
+	defer c.Close()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	src := c.sourceLocked(upstream.URL+"/movie.avi", http.Header{}, "a")
+	src.maxParallel = 2
+	src.total = c.blockBytes * 100
+	src.anchor = 10
+	c.planLocked(src)
+	first, second := c.jobs[src.key+":11"], c.jobs[src.key+":12"]
+	if first == nil || second == nil || !first.running || !second.running || c.running != 2 {
+		t.Fatal("nearest two unread blocks should start first")
+	}
+	_, _, _ = c.ensureLocked(src, 40, true)
+	c.pumpLocked()
+	if first.cancelled || !second.cancelled {
+		t.Fatal("urgent read should displace the farthest speculative read at the per-source limit")
+	}
+}
+
 func TestRangeReadAheadCoalescingAndBounds(t *testing.T) {
 	data := make([]byte, 1024*1024)
 	for i := range data {

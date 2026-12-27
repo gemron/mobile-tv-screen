@@ -3,7 +3,27 @@ const http = require('http');
 const express = require('express');
 const { setTimeout: delay } = require('timers/promises');
 const { SegmentCache } = require('../src/services/segmentCache');
-const { createProxyRouter } = require('../src/services/proxy');
+const { createProxyRouter, isGoVodRangeEligible } = require('../src/services/proxy');
+
+function verifyFileRoutes() {
+  const root = 'https://fixture.test/';
+  for (const ext of 'mp4 mkv m4v mov webm avi wmv asf mpg mpeg vob m2ts mts 3gp 3g2 ogv f4v divx rmvb rm'.split(' ')) {
+    const address = root + 'movie.' + ext.toUpperCase() + '?quality=auto';
+    assert.ok(isGoVodRangeEligible(address, 'bytes=0-'), ext);
+    assert.ok(isGoVodRangeEligible(address, 'bytes=98304-196607'), ext);
+    assert.ok(!isGoVodRangeEligible(address, 'bytes=0-1,5-6'), ext);
+    assert.ok(!isGoVodRangeEligible(address, 'bytes=0-', { metadata: { isLive: true } }));
+  }
+  for (const file of ['download?id=1', 'video.m4s', 'movie.ts', 'vod.flv']) {
+    const url = root + file;
+    const state = { url, mediaType: 'video', duration: 120 };
+    assert.ok(isGoVodRangeEligible(url, 'bytes=0-', state));
+    assert.ok(!isGoVodRangeEligible(root + 'other.ts', 'bytes=0-', state));
+  }
+  for (const file of ['stream.m3u8', 'stream.mpd', 'key.bin', 'live.ts', 'live.flv']) {
+    assert.ok(!isGoVodRangeEligible(root + file, 'bytes=0-'));
+  }
+}
 
 function verifyBounds() {
   let now = 0;
@@ -62,6 +82,14 @@ async function verifyProxyCache() {
       setTimeout(() => res.destroy(), 20); return;
     }
     if (req.headers.range) {
+      if (req.headers.range === 'bytes=0-') {
+        res.writeHead(206, { 'Content-Type': 'video/mp2t', 'Content-Length': bytes.length, 'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}` });
+        res.end(bytes); return;
+      }
+      if (req.headers.range === 'bytes=32-') {
+        res.writeHead(206, { 'Content-Length': bytes.length - 32, 'Content-Range': `bytes 32-${bytes.length - 1}/${bytes.length}` });
+        res.end(bytes.subarray(32)); return;
+      }
       assert.equal(req.headers.range, 'bytes=0-3');
       assert.equal(req.headers['if-range'], '"origin-etag"');
       res.writeHead(206, { 'Content-Type': 'video/mp2t', 'Content-Length': 4, 'Content-Range': `bytes 0-3/${bytes.length}` }); res.end(bytes.subarray(0, 4)); return;
@@ -83,7 +111,8 @@ async function verifyProxyCache() {
   };
   try {
     await get('vod.m3u8');
-    const concurrent = Promise.all(Array.from({ length: 6 }, () => get('a.ts')));
+    const mpvRead = { headers: { Range: 'bytes=0-' } };
+    const concurrent = Promise.all(Array.from({ length: 6 }, (_, i) => get('a.ts', i % 2 ? mpvRead : undefined)));
     for (let i = 0; i < 100 && router.mediaCache.stats().coalesced < 5; i++) await delay(10);
     release();
     const results = await concurrent;
@@ -95,10 +124,23 @@ async function verifyProxyCache() {
     const range = await get('a.ts', { headers: { Range: 'bytes=0-3', 'If-Range': '"origin-etag"' } });
     assert.equal(range.status, 206); assert.deepEqual(range.body, bytes.subarray(0, 4));
     assert.equal(counts.get('/a.ts'), 2, 'Range and validators still reach the origin');
+    const full = await get('b.ts', mpvRead);
+    assert.equal(full.status, 200);
+    assert.deepEqual(full.body, bytes);
+    assert.equal((await get('b.ts', mpvRead)).cache, 'HIT');
+    assert.equal((await get('b.ts')).cache, 'HIT');
+    assert.equal(counts.get('/b.ts'), 1, 'mpv and non-range readers share one full segment');
+    const partial = await get('b.ts', { headers: { Range: 'bytes=32-' } });
+    assert.equal(partial.status, 206);
+    assert.deepEqual(partial.body, bytes.subarray(32));
+    assert.equal((await get('b.ts', { headers: { Range: 'bytes=0-', 'If-Range': '"origin-etag"' } })).status, 206);
     for (const name of ['key.bin', 'private.ts', 'big.ts']) { await get(name); await get(name); assert.equal(counts.get('/' + name), 2, name + ' must not be retained'); }
     await get('live.m3u8'); await get('live.ts'); await get('live.ts');
     await get('range.m3u8'); await get('range.ts'); await get('range.ts');
     assert.equal(counts.get('/live.ts'), 2); assert.equal(counts.get('/range.ts'), 2);
+    for (const name of ['live.ts', 'range.ts', 'key.bin', 'unlisted.ts', 'movie.mp4']) {
+      assert.equal((await get(name, mpvRead)).status, 206, name + ' keeps its original Range');
+    }
     await assert.rejects(get('truncated.ts'), 'Truncated payload must fail rather than poison the cache');
     assert.deepEqual((await get('truncated.ts')).body, bytes);
     assert.equal(counts.get('/truncated.ts'), 2);
@@ -117,5 +159,6 @@ async function verifyProxyCache() {
   }
 }
 
+verifyFileRoutes();
 verifyBounds();
 verifyProxyCache().catch(error => { console.error(error); process.exitCode = 1; });

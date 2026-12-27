@@ -17,7 +17,13 @@ const {createAppServer}=require('../src/server'),castState=require('../src/servi
   assert.ok(stats.bytes>=8*1048576,'FFmpeg keeps preparing more than the native browser buffer');assert.ok(stats.bytes<=stats.maxBytes+65536);assert.equal(stats.streams,1);
   assert.ok(stats.buffers[0].ranges.length,'Complete MP4 fragments expose their audio/video presentation ranges');
   await browser.wait('parseFloat(metricPerf.textContent.split("本机可播: ")[1])>10');
-  assert.ok(await browser.evaluate('seekBuffered.style.background.includes("85, 126, 120")'),'The progress bar includes prepared receiver data');
+  const preparedColor = await browser.evaluate(`(() => {
+    const style = document.createElement('div').style;
+    style.color = '#539ee5a8';
+    return style.color;
+  })()`);
+  const showsPrepared = 'seekBuffered.style.background.includes(' + JSON.stringify(preparedColor) + ')';
+  assert.ok(await browser.evaluate(showsPrepared),'The progress bar includes prepared receiver data');
   await browser.wait('!document.getElementById("metricRemux").hidden && document.getElementById("metricRemux").textContent.includes("封装后缓存")');
   await browser.evaluate('tvVideo.muted=true;window.reserveWaits=0;tvVideo.addEventListener("waiting",()=>reserveWaits++);window.reserveSample={time:tvVideo.currentTime,wall:performance.now(),waits:reserveWaits,ahead:tvVideo.buffered.length?tvVideo.buffered.end(tvVideo.buffered.length-1)-tvVideo.currentTime:0}');
   offline=true;assert.equal((await fetch(base+'/reserve-fixture')).status,503);
@@ -31,11 +37,11 @@ const {createAppServer}=require('../src/server'),castState=require('../src/servi
   assert.ok((await status()).remuxBuffer.buffers[0].ranges.some(([a,b]) => a <= 30 && b > 30));
   await browser.evaluate('for(let i=0;i<40;i++){seekSlider.value=String(20+i/4);seekSlider.dispatchEvent(new Event("input",{bubbles:true}));}');
   assert.equal(await browser.evaluate('tvVideo.currentSrc'),beforeDrag,'Pointer movement previews do not replace the media request');
-  assert.ok(await browser.evaluate('seekBuffered.style.background.includes("85, 126, 120") && parseFloat(seekPlayed.style.width) < Number(seekSlider.value) / 180 * 100'),'The preview leaves receiver-buffered color visible');
+  assert.ok(await browser.evaluate(showsPrepared + ' && parseFloat(seekPlayed.style.width) < Number(seekSlider.value) / 180 * 100'),'The preview leaves receiver-buffered color visible');
   await browser.evaluate('seekSlider.value="30";seekSlider.dispatchEvent(new Event("change",{bubbles:true}));');
   await browser.wait('tvVideo.currentTime>31 && !tvVideo.seeking && !tvVideo.paused',10000);
   assert.equal(await browser.evaluate('tvVideo.currentSrc'),beforeDrag);
-  assert.ok(await browser.evaluate('seekBuffered.style.background.includes("85, 126, 120")'),'The remaining prepared range stays visible after the seek');
+  assert.ok(await browser.evaluate(showsPrepared),'The remaining prepared range stays visible after the seek');
   assert.equal((await status()).remuxBuffer.buffers[0].requestId,originalRequest,'An offline seek into receiver-only data keeps the running FFmpeg request');
   castState.seek(25,'Test');
   await browser.wait('tvVideo.currentTime>=25 && tvVideo.currentTime<27 && !tvVideo.seeking && tvVideo.readyState>=3');

@@ -216,6 +216,10 @@
   $('subtitleResetToken').addEventListener('click',async()=>{const result=await run(signal=>api('config',{token:''},signal),'正在恢复默认搜索…');if(result){config(result);$('subtitleToken').value='';message(result.configured?'已恢复使用订阅提供的 Token。':'已启用免 Token 的免费字幕搜索。');}});
   window.MobileTVSubtitles = {
     open,
+    toggle() {
+      if (enabled || cues.length) $('subtitleOff').click();
+      else open();
+    },
     sync: syncOverlay,
     showEmbedded(result, close = true) { imageStyleWarn = false; apply(result,true,close); },
     clearEmbedded() { cues=[];selectedName='';imageStyleWarn=false;disable(false); },

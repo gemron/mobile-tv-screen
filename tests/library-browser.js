@@ -382,12 +382,16 @@ async function run() {
   await browser.click('#seekSlider');
   await browser.wait('document.activeElement === playerStage && Math.abs(tvVideo.currentTime - 6) < 1');
   await browser.key('ArrowLeft');
-  await browser.wait('tvVideo.currentTime < 0.5');
+  await browser.wait('Math.abs(tvVideo.currentTime - 1) < 0.5');
   await browser.key('ArrowRight');
+  await browser.wait('Math.abs(tvVideo.currentTime - 6) < 0.5');
+  await browser.key('j');
+  await browser.wait('tvVideo.currentTime < 0.5');
+  await browser.key('l');
   await browser.wait('Math.abs(tvVideo.currentTime - 10) < 0.5');
   await browser.click('#btnRewind15');
   await browser.wait('document.activeElement === playerStage && tvVideo.currentTime < 0.5');
-  await browser.evaluate('btnRewind15.focus()');
+  await browser.evaluate('btnPlayPause.focus()');
   await browser.key('Tab', { shift: true });
   assert.ok(await browser.evaluate('document.activeElement === seekSlider && seekSlider.matches(":focus-visible") && getComputedStyle(seekSlider).outlineStyle === "none"'));
   await browser.key('ArrowRight');
@@ -482,7 +486,8 @@ async function run() {
   await browser.click('[data-library-nav=live]');await browser.wait('document.querySelector(".live-channel")');
   await browser.evaluate('if(libraryLiveFavorites.classList.contains("active"))libraryLiveFavorites.click();libraryLiveGroup.value="新闻";libraryLiveGroup.dispatchEvent(new Event("change"));libraryLiveSearch.value="测试";libraryLiveSearch.dispatchEvent(new Event("input"));libraryChannelList.style.paddingBottom="1000px";libraryChannelScroll.scrollTop=220;window.liveReturnScroll=libraryChannelScroll.scrollTop;window.liveReturnSource=libraryLiveSource.value;window.liveReturnButton=document.querySelector(".live-channel");liveReturnButton.click()');
   await browser.wait('MobileTVPlayerState()?.protocol==="Live" && tvVideo.currentTime>.5 && !tvVideo.paused');await browser.evaluate('btnStopCast.click()');
-  await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(libraryChannelScroll.scrollTop-liveReturnScroll)<=1');
+  // restoreBrowseView restores focus on the next animation frame.
+  await browser.wait('!document.body.classList.contains("casting-active") && Math.abs(libraryChannelScroll.scrollTop-liveReturnScroll)<=1 && document.activeElement===liveReturnButton');
   assert.equal(await browser.evaluate('libraryLiveSource.value===liveReturnSource && libraryLiveGroup.value==="新闻" && libraryLiveSearch.value==="测试" && document.activeElement===liveReturnButton && !libraryLive.hidden'),true,'Return from live playback retains source, channel group, query, keyboard focus and scroll');
   await browser.evaluate('libraryChannelList.style.paddingBottom=""');
   console.log('PASS: return-to-list preserves recommendations, cross-provider searches, category filters/pages, history/favorites, subscriptions and live browsing state');

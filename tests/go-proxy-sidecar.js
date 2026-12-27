@@ -94,7 +94,19 @@ const { GoProxySidecar } = require('../src/services/goProxySidecar');
       await new Promise(r => hlsUpstream.close(r));
     }
 
-    console.log('PASS: Node -> Go media-proxy sidecar Range + HLS concurrent prefetch, 4K adaptive profile, cache hits and stats work end-to-end');
+    const previous = sidecar.child;
+    await new Promise(resolve => {
+      previous.once('exit', resolve);
+      previous.kill();
+    });
+    assert.equal(sidecar.isReady(), false);
+    const restart = sidecar.start();
+    assert.equal(sidecar.start(), restart, 'Concurrent requests should share one replacement process');
+    assert.equal(await restart, true);
+    assert.notEqual(sidecar.child, previous);
+    assert.ok(sidecar.isReady());
+    assert.equal((await sidecar.control('GET', '/stats/all')).status, 200);
+    console.log('PASS: Node -> Go sidecar Range + HLS, adaptive caching and restart after unexpected exit');
   } finally {
     sidecar.close();
     await new Promise(r => upstream.close(r));

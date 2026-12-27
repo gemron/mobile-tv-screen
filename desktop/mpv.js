@@ -146,6 +146,30 @@ class MpvHost {
 
   clearRetryTimer() {
     if (this.syncRetryTimer) { clearTimeout(this.syncRetryTimer); this.syncRetryTimer = null; }
+    this.findWindowUntil = 0;
+  }
+
+  retryWindowSync() {
+    const win = this.win;
+    if (this.closed || !this.active || !this.proc || !this.videoReady || !this.voConfigured ||
+        !win || win.isDestroyed() || win.isMinimized() || !win.isVisible()) {
+      this.clearRetryTimer();
+      return;
+    }
+    // Only time a missing window once decoded video should actually be visible.
+    this.findWindowUntil ||= Date.now() + 5000;
+    if (Date.now() >= this.findWindowUntil) {
+      this.clearRetryTimer();
+      this.active = false;
+      this.onEvent?.({ event: 'mpv-surface-error' });
+      return;
+    }
+    if (!this.syncRetryTimer) {
+      this.syncRetryTimer = setTimeout(() => {
+        this.syncRetryTimer = null;
+        this.scheduleSync(true);
+      }, 150);
+    }
   }
 
   clearRevealTimer() {
@@ -185,13 +209,19 @@ class MpvHost {
       return;
     }
     this.syncQueued = true;
+    const win = this.win, proc = this.proc, serial = this.loadSerial;
+    const current = () => !this.closed && this.win === win && !win.isDestroyed() &&
+      this.proc === proc && this.loadSerial === serial;
     try {
       const content = this.win.getContentBounds();
       const physical = screen.dipToScreenRect(this.win, content);
       const handle = this.win.getNativeWindowHandle();
       const ownerHwnd = handle.length >= 8 ? Number(handle.readBigUInt64LE(0)) : handle.readUInt32LE(0);
       const visible = Boolean(this.active && !this.win.isMinimized() && this.win.isVisible());
-      if (!visible) this.setSurfaceReady(false);
+      if (!visible) {
+        this.clearRetryTimer();
+        this.setSurfaceReady(false);
+      }
       const res = await this.winHelper.syncWindow({
         ownerHwnd,
         childPid: this.proc.pid,
@@ -202,7 +232,8 @@ class MpvHost {
         height: Math.round(physical.height),
         visible,
       });
-      if (res?.childHwnd) {
+      if (!current()) return;
+      if (res?.childHwnd && res.ok !== false) {
         this.childHwnd = BigInt(res.childHwnd);
         this.clearRetryTimer();
         if (visible && this.active && this.voConfigured && this.videoReady) {
@@ -212,15 +243,13 @@ class MpvHost {
       } else {
         this.childHwnd = 0n;
         this.setSurfaceReady(false);
-        if (visible && this.active && this.proc && !this.closed && Date.now() < this.findWindowUntil && !this.syncRetryTimer) {
-          this.syncRetryTimer = setTimeout(() => {
-            this.syncRetryTimer = null;
-            this.scheduleSync(true);
-          }, 35);
-        }
+        this.retryWindowSync();
       }
     } catch (err) {
+      if (!current()) return;
       console.error('[mpv] syncWindow failed:', err?.message || err);
+      this.setSurfaceReady(false);
+      this.retryWindowSync();
     } finally {
       this.syncQueued = false;
       if (this.syncDirty) {
@@ -344,24 +373,21 @@ class MpvHost {
                 this.voConfigured = msg.data === true;
                 if (!this.voConfigured) {
                   this.videoReady = false;
+                  this.clearRetryTimer();
                   this.setSurfaceReady(false);
                 } else if (this.active) {
-                  this.findWindowUntil = Date.now() + 10000;
                   this.scheduleSync(true);
                 }
               } else if (this.active) {
                 if (msg.event === 'playback-restart') {
                   if (this.voConfigured) {
                     this.videoReady = true;
-                    this.findWindowUntil = Date.now() + 10000;
                     this.scheduleSync(true);
                   }
                 } else if (msg.event === 'property-change' && msg.name === 'time-pos' && Number.isFinite(msg.data) && msg.data > 0 && this.voConfigured && !this.videoReady) {
                   this.videoReady = true;
-                  this.findWindowUntil = Date.now() + 10000;
                   this.scheduleSync(true);
                 } else if (['start-file', 'video-reconfig', 'file-loaded'].includes(msg.event)) {
-                  this.findWindowUntil = Date.now() + 15000;
                   this.scheduleSync(true);
                 }
               }
@@ -445,6 +471,7 @@ class MpvHost {
 
   async load(url, options = {}) {
     const serial = ++this.loadSerial;
+    this.clearRetryTimer();
     this.videoReady = false;
     this.setSurfaceReady(false);
     const ok = await this.ensureStarted();
@@ -455,7 +482,6 @@ class MpvHost {
     if (serial !== this.loadSerial || this.closed || !this.displayColor) return { error: 'cancelled' };
     this.displayColor.detail = options.detail === true;
     this.active = true;
-    this.findWindowUntil = Date.now() + 15000;
     // A pause on the previous file must not override autoplay on the next one.
     const opts = { pause: options.pause ? 'yes' : 'no' };
     if (options.start > 0) opts.start = String(Math.max(0, Number(options.start) || 0));
@@ -491,7 +517,6 @@ class MpvHost {
     this.active = false;
     this.videoReady = false;
     this.setSurfaceReady(false);
-    this.findWindowUntil = 0;
     this.clearRetryTimer();
     this.scheduleSync(true);
     if (this.socket && !this.socket.destroyed) {
@@ -501,11 +526,9 @@ class MpvHost {
 
   setActive(visible) {
     this.active = Boolean(visible);
-    if (this.active) this.findWindowUntil = Date.now() + 15000;
-    else {
+    if (!this.active) {
       this.videoReady = false;
       this.setSurfaceReady(false);
-      this.findWindowUntil = 0;
       this.clearRetryTimer();
     }
     this.scheduleSync(true);
@@ -519,7 +542,6 @@ class MpvHost {
     this.videoReady = false;
     this.clearRevealTimer();
     this.surfaceReady = false;
-    this.findWindowUntil = 0;
     this.clearRetryTimer();
     if (this.syncTimer) { clearTimeout(this.syncTimer); this.syncTimer = null; }
     this.detachWindow();

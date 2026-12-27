@@ -37,6 +37,7 @@ type bufferProfile struct {
 }
 
 var bufferProfiles = []bufferProfile{
+	{edge: 6400, label: "8K", maxMiB: 512, minAhead: 128, maxAhead: 384, seconds: 180},
 	{edge: 3200, label: "4K", maxMiB: 512, minAhead: 96, maxAhead: 384, seconds: 180},
 	{edge: 2304, label: "2K", maxMiB: 256, minAhead: 64, maxAhead: 192, seconds: 150},
 	{edge: 1600, label: "1080p", maxMiB: 128, minAhead: 32, maxAhead: 96, seconds: 120},
@@ -127,7 +128,6 @@ func (j *blockJob) setMeta(m *blockMeta) {
 func (j *blockJob) appendChunk(b []byte) {
 	j.mu.Lock()
 	j.chunks = append(j.chunks, b)
-	j.received += int64(len(b))
 	ch := j.wake
 	j.wake = make(chan struct{})
 	close(ch)
@@ -601,65 +601,83 @@ func (c *OriginalCache) pumpLocked() {
 	if c.closed || c.clearing {
 		return
 	}
-	hasQueuedDemand := false
-	hasCancelling := false
-	for _, j := range c.jobs {
-		if j.demand && !j.running && !j.cancelled {
-			hasQueuedDemand = true
-		}
-		if j.running && j.cancelled {
-			hasCancelling = true
-		}
-	}
-	if c.running >= c.parallel && hasQueuedDemand && !hasCancelling {
-		for _, j := range c.jobs {
-			if j.running && !j.demand && !j.cancelled && (j.expected == 0 || j.received < j.expected) {
-				c.cancelJobLocked(j)
-				break
-			}
-		}
-	}
-	if c.running >= c.parallel {
-		return
-	}
-	var demands, specs []*blockJob
-	for _, j := range c.jobs {
-		if !j.running && !j.cancelled {
-			if j.demand {
-				demands = append(demands, j)
-			} else {
-				specs = append(specs, j)
-			}
-		}
-	}
+	// A source may reach its own concurrency cap long before the global cap.
+	// Reclaim the farthest speculative slot if an urgent read would wait.
+	var waiting *cacheSource
+	var victim *blockJob
 	runningBySource := make(map[*cacheSource]int)
+	cancelling := make(map[*cacheSource]bool)
+	var demands []*blockJob
+	var specs []*blockJob
 	for _, j := range c.jobs {
 		if j.running {
 			runningBySource[j.source]++
+			if j.cancelled {
+				cancelling[j.source] = true
+			}
+			continue
+		}
+		if j.cancelled {
+			continue
+		}
+		if j.demand {
+			demands = append(demands, j)
+		} else if j.source == c.window && !j.source.prefetchPaused {
+			// Map iteration is unordered. Index by distance so the next playable
+			// block always precedes a distant read, including after a seek.
+			distance := j.index - j.source.anchor
+			if distance >= 0 && distance <= c.ahead {
+				if specs == nil {
+					specs = make([]*blockJob, c.ahead+1)
+				}
+				specs[distance] = j
+			}
 		}
 	}
-	ordered := append(demands, specs...)
-	for _, j := range ordered {
-		if c.running >= c.parallel {
+	for _, j := range demands {
+		if j.source.maxParallel > 0 && runningBySource[j.source] >= j.source.maxParallel {
+			waiting = j.source
 			break
 		}
-		if j.running || j.cancelled {
-			continue
+	}
+	if (waiting != nil && !cancelling[waiting]) || (waiting == nil && len(demands) > 0 && c.running >= c.parallel && len(cancelling) == 0) {
+		for _, j := range c.jobs {
+			if j.running && !j.demand && !j.cancelled && (waiting == nil || waiting == j.source) &&
+				(j.expected == 0 || j.received < j.expected) && (victim == nil || j.index > victim.index) {
+				victim = j
+			}
 		}
-		if !j.demand && j.source.prefetchPaused {
-			continue
+		if victim != nil {
+			c.cancelJobLocked(victim)
 		}
-		if !j.demand && j.source.anchor < j.source.urgentUntil && runningBySource[j.source] >= 3 {
-			continue
-		}
-		if j.source.maxParallel > 0 && runningBySource[j.source] >= j.source.maxParallel {
-			continue
-		}
+	}
+	launch := func(j *blockJob) {
 		j.running = true
 		j.started = time.Now()
 		c.running++
 		runningBySource[j.source]++
 		go c.fetchJob(j)
+	}
+	for _, j := range demands {
+		if c.running >= c.parallel {
+			return
+		}
+		if j.source.maxParallel > 0 && runningBySource[j.source] >= j.source.maxParallel {
+			continue
+		}
+		launch(j)
+	}
+	// Speculation is confined to the active window.
+	for _, j := range specs {
+		if j == nil {
+			continue
+		}
+		src := j.source
+		if c.running >= c.parallel || (src.maxParallel > 0 && runningBySource[src] >= src.maxParallel) ||
+			(src.anchor < src.urgentUntil && runningBySource[src] >= 3) {
+			break
+		}
+		launch(j)
 	}
 }
 
@@ -797,10 +815,11 @@ func (c *OriginalCache) fetchJob(j *blockJob) {
 				if start >= total {
 					c.mu.Lock()
 					j.source.total = total
+					isMeta := j.metadata
 					c.mu.Unlock()
 					bm := &blockMeta{total: total, ctype: "application/octet-stream"}
 					j.setMeta(bm)
-					finalEntry = &cacheEntry{key: j.key, sourceID: j.source.key, index: j.index, metadata: j.metadata, total: total, ctype: bm.ctype}
+					finalEntry = &cacheEntry{key: j.key, sourceID: j.source.key, index: j.index, metadata: isMeta, total: total, ctype: bm.ctype}
 					return
 				}
 			}
@@ -848,7 +867,9 @@ func (c *OriginalCache) fetchJob(j *blockJob) {
 			}
 			j.setMeta(meta)
 			c.mu.Lock()
-			c.planLocked(j.source)
+			if j.demand {
+				c.planLocked(j.source)
+			}
 			c.mu.Unlock()
 		} else if meta.etag != "" && resp.Header.Get("ETag") != "" && meta.etag != resp.Header.Get("ETag") {
 			resp.Body.Close()
@@ -880,6 +901,7 @@ func (c *OriginalCache) fetchJob(j *blockJob) {
 				receivedLen += int64(n)
 				c.mu.Lock()
 				c.received += int64(n)
+				j.received += int64(n)
 				c.mu.Unlock()
 				j.appendChunk(chunk)
 				if receivedLen == expected {
@@ -1304,8 +1326,12 @@ func (c *OriginalCache) Stats() map[string]any {
 	if src != nil {
 		readOffset = src.position
 		totalBytes = src.total
-		if head, ok := c.jobs[src.key+":"+strconv.FormatInt(src.anchor, 10)]; ok && !head.started.IsZero() && !head.done {
-			headWaitMs = time.Since(head.started).Milliseconds()
+		if head, ok := c.jobs[src.key+":"+strconv.FormatInt(src.anchor, 10)]; ok && !head.started.IsZero() {
+			head.mu.Lock()
+			if !head.done {
+				headWaitMs = time.Since(head.started).Milliseconds()
+			}
+			head.mu.Unlock()
 		}
 		for idx := range src.failed {
 			if idx >= src.anchor && idx <= src.anchor+c.ahead {

@@ -164,7 +164,7 @@ async function run() {
     await phone.click('#btnPlayPause');
     await screen.wait('tvVideo.paused');
     await tv.wait('outputStatus.textContent === "已暂停"');
-    await tv.key('ArrowRight');
+    await tv.key('l');
     await screen.wait('tvVideo.currentTime >= 10');
     await phone.wait('Number(seekBar.value) >= 10');
     await phone.click('#btnMute');

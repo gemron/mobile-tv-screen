@@ -151,11 +151,15 @@ async function openUpstreamStream(targetUrl, reqHeaders, maxRedirects = 5, signa
  * Rewrite M3U8 playlist URIs (segments, variant playlists, #EXT-X-KEY, #EXT-X-MAP)
  * so all nested fetches flow seamlessly through /api/proxy.
  */
-function rewriteM3u8(content, baseUrl, explicitReferer = '', headerContext = '') {
+function rewriteM3u8(content, baseUrl, explicitReferer = '', headerContext = '', preview = false) {
   const refParam = (explicitReferer ? `&referer=${encodeURIComponent(explicitReferer)}` : '') + (headerContext ? `&headerContext=${encodeURIComponent(headerContext)}` : '');
   const toProxyUrl = (rawUri, playlist = false) => {
-    const abs = new URL(rawUri, baseUrl).toString();
-    return `/api/proxy?url=${encodeURIComponent(abs)}${refParam}${playlist ? '&hls=1' : ''}`;
+    const target = new URL(rawUri, baseUrl);
+    // FFmpeg checks the end of the proxy URL. Keep a recognized suffix visible
+    // after signed query strings and scoped headers without changing the upstream URL.
+    const ext = preview && target.pathname.match(/\.(?:ts|m2ts|m4s|mp4|m4a|aac|mp3|vtt|webvtt|ac3|ec3|m3u8?)$/i)?.[0];
+    const suffix = ext ? '&ext=' + ext : '';
+    return `/api/proxy?url=${encodeURIComponent(target.href)}${refParam}${playlist ? '&hls=1' : ''}${suffix}`;
   };
 
   const lines = content.replace(/\r+/g, '').split('\n'); let variant = false;
@@ -208,17 +212,34 @@ function boundedOriginalRange(address,context,range){
   return `bytes=${start}-${end}`;
 }
 
-function isGoVodRangeEligible(address, range) {
+// Match the selected movie, not an HLS fragment or an external audio track
+// that happens to share its host. Decode only the app's own URL wrappers.
+function isSelectedFile(address, state) {
+  if (state?.mediaType !== 'video' || !state.url || state.metadata?.isLive ||
+      /mpegurl|dash\+xml/i.test(state.metadata?.mimeType || '')) return false;
+  try {
+    const media = new URL(state.url, 'http://localhost');
+    const target = /^\/api\/(proxy|transcode)\?/.test(state.url) ? media.searchParams.get('url') : media.href;
+    if (!target || media.searchParams.get('hls') === '1' || new URL(target).href !== address) return false;
+    return state.duration > 0 || state.metadata?.duration > 0 ||
+      /^video\/(?:mp4|webm|x-matroska|quicktime|x-msvideo|x-ms-wmv)$/i.test(state.metadata?.mimeType || '') ||
+      (media.pathname === '/api/transcode' && media.searchParams.has('audioUrl'));
+  } catch { return false; }
+}
+
+function isGoVodRangeEligible(address, range, state) {
   if (!/^bytes=\d+-\d*$/.test(range || '')) return false;
   let u;
   try { u = new URL(address); } catch { return false; }
   if (!['http:', 'https:'].includes(u.protocol)) return false;
   const host = u.hostname.toLowerCase();
-  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return false;
+  if (host === 'localhost' || host === '127.0.0.1' || host === '[::1]' ||
+      /\.(?:m3u8?|mpd)$/i.test(u.pathname) || state?.metadata?.isLive) return false;
   if (/(?:^|\.)(?:drive\.quark\.cn|drive\.uc\.cn|aliyundrive\.net|alipan\.com|115cdn\.net|mypikpak\.com|baidupcs\.com)$/i.test(host) || /cdnfhnfile/i.test(host)) {
     return true;
   }
-  return /\.(?:mp4|mkv|m4v|mov|webm)(?:$)/i.test(u.pathname);
+  return /\.(?:mp4|mkv|m4v|mov|webm|avi|wmv|asf|mpg|mpeg|vob|m2ts|mts|3gp|3g2|ogv|f4v|divx|rmvb|rm)$/i.test(u.pathname) ||
+    isSelectedFile(u.href, state);
 }
 
 function createProxyRouter(options = {}) {
@@ -242,7 +263,17 @@ function createProxyRouter(options = {}) {
     const jsClear = cache.clear.bind(cache);
     const jsStats = cache.stats.bind(cache);
     cache.clear = () => { goSidecar.clearSegments(); return jsClear(); };
-    cache.stats = () => (goSidecar.isReady() ? goSidecar.segmentStats() : jsStats());
+    cache.stats = () => {
+      const js = jsStats();
+      if (!goSidecar.isReady()) return js;
+      const go = goSidecar.segmentStats();
+      if (!js.misses && !js.hits && !js.filling) return go;
+      const combined = { ...go, engine: 'go-sidecar+node' };
+      for (const key of ['bytes', 'maxBytes', 'entries', 'filling', 'hits', 'misses', 'coalesced']) {
+        combined[key] = (go[key] || 0) + js[key];
+      }
+      return combined;
+    };
   }
   router.mediaCache = cache;
   if (originalPool || goSidecar) {
@@ -252,7 +283,13 @@ function createProxyRouter(options = {}) {
     const setPlaybackInfo = originalCache.setPlaybackInfo.bind(originalCache);
     const clear = originalCache.clear.bind(originalCache);
     originalCache.setMedia = (url, status) => { goSidecar?.setMedia(url, status); return setMedia(url, status); };
-    originalCache.setPlaybackInfo = (info, media) => { goSidecar?.setPlaybackInfo(info, media); return setPlaybackInfo(info, media); };
+    originalCache.setPlaybackInfo = (info, media) => {
+      const current = castState.getSnapshot();
+      if (current.url === media && (current.metadata?.isLive || /mpegurl|dash\+xml/i.test(current.metadata?.mimeType || ''))) return false;
+      if (/[?&]hls=1(?:&|$)|\.(?:m3u8?|mpd)(?:$|[?#&]|%3f)/i.test(media || '')) return false;
+      goSidecar?.setPlaybackInfo(info, media);
+      return setPlaybackInfo(info, media);
+    };
     originalCache.clear = () => { goSidecar?.clear(); return clear(); };
     originalCache.close = () => { goSidecar?.close(); close(); originalPool?.close(); };
     originalCache.stats = () => {
@@ -269,23 +306,43 @@ function createProxyRouter(options = {}) {
   let tracksPort = 0;
   const tracks = router.mediaTracks = new MediaTracks({ open: openUpstreamStream, snapshot: () => castState.getSnapshot(), resolveSource: state => {
     const base='http://127.0.0.1:'+tracksPort;
-    let current=new URL(state.url,base),headers={},context='';
+    let current=new URL(state.url,base),headers={},context='',referer='',playlist=false;
     for(let depth=0;depth<4&&current.origin===base&&['/api/proxy','/api/transcode'].includes(current.pathname);depth++){
       const target=current.searchParams.get('url');if(!target)break;
+      playlist ||= current.searchParams.get('hls') === '1';
+      referer = current.searchParams.get('referer') || '';
       context=current.searchParams.get('headerContext')||'';
       const scoped=context?mediaHeaders.get(context,target):{};
       if(!scoped)throw Object.assign(new Error('媒体凭据已过期，请重新选择影片'),{status:410});
       headers={...Object.fromEntries(Object.entries(resolveUpstreamHeaders(context?'':target,current.searchParams.get('referer')||'')).map(([key,value])=>[key.toLowerCase(),value])),...scoped};current=new URL(target,base);
     }
     if(!['http:','https:'].includes(current.protocol))throw new Error('此媒体暂不支持内置轨道读取');
-    const playlist=/m3u8(?:$|\?)/i.test(current.href)||/mpegurl/i.test(state.metadata?.mimeType||'');
-    return {url:playlist?base+'/api/proxy?'+new URLSearchParams({url:current.href,...(context?{headerContext:context}:{}),hls:'1'}):current.href,headers,playlist};
+    playlist ||= /m3u8?(?:$|[?#])/i.test(current.href) || /mpegurl/i.test(state.metadata?.mimeType || '');
+    const params = new URLSearchParams({ url: current.href, hls: '1' });
+    if (context) params.set('headerContext', context);
+    if (referer) params.set('referer', referer);
+    return { url: playlist ? base + '/api/proxy?' + params : current.href, headers, playlist };
   }});
   const trackTask = work => async(req,res)=>{
     tracksPort=req.socket.localPort;const controller=new AbortController(),abort=()=>{if(!res.writableEnded)controller.abort();};res.on('close',abort);
     try{const result=await work(req,controller.signal);if(!res.destroyed)res.json(result);}catch(error){if(!res.destroyed)res.status(error.status||(['AbortError','TimeoutError'].includes(error.name)?409:502)).json({error:error.name==='TimeoutError'?'轨道读取超时，请重试':error.message});}finally{res.off('close',abort);}
   };
   router.get('/media/tracks',trackTask(async(req,signal)=>{const result=await tracks.list(req.query.sessionId,signal);signal.throwIfAborted();castState.setMediaDuration(result);return result;}));
+  router.get('/media/preview', async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    if (!req.query.sessionId || !req.query.position || req.headers['sec-fetch-site'] === 'cross-site') {
+      return res.sendStatus(400);
+    }
+    tracksPort = req.socket.localPort;
+    const controller = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) controller.abort(); });
+    try {
+      const jpeg = await tracks.preview(req.query.sessionId, Number(req.query.position), controller.signal);
+      if (!res.destroyed) res.type('image/jpeg').send(jpeg);
+    } catch (err) {
+      if (!res.destroyed) res.sendStatus(err.status || (err.name === 'TimeoutError' ? 504 : 502));
+    }
+  });
   router.post('/media/subtitles',express.json({limit:'4kb'}),trackTask((req,signal)=>tracks.subtitles(req.body?.sessionId,req.body?.index,req.body?.position,signal,{exact:req.body?.exact===true})));
   router.get('/media/audio-clock', trackTask(async (req, signal) => {
     const state = tracks.current(req.query.sessionId);
@@ -381,8 +438,16 @@ function createProxyRouter(options = {}) {
     if (clientClosed) return;
     const cacheScope = explicitReferer + (headerContext ? '\n' + headerContext : '');
     const cacheKey = cache.key(targetUrl, cacheScope);
-    const quarkEligible = req.method === 'GET' && !req.headers['if-range'] && originalCache.eligible(targetUrl, headerContext, req.headers.range);
-    const goVodEligible = req.method === 'GET' && !req.headers['if-range'] && goSidecar?.available() && isGoVodRangeEligible(targetUrl, req.headers.range);
+    const preview = req.headers['x-mobiletv-preview'] === '1';
+    // mpv sends bytes=0- even for whole segments. Only normalize known finite
+    // HLS segments, never seeks, conditional reads, live or byte-range playlists.
+    const cacheable = req.method === 'GET' && !req.headers['if-range'] &&
+      (!req.headers.range || /^bytes=0-$/i.test(req.headers.range)) && cache.eligible(cacheKey);
+    if (cacheable) delete upstreamHeaders.Range;
+    const rangeRead = !preview && !cacheable && req.method === 'GET' && !req.headers['if-range'] &&
+      req.query.hls !== '1' && req.headers.range && !cache.eligible(cacheKey);
+    const quarkEligible = rangeRead && originalCache.eligible(targetUrl, headerContext, req.headers.range);
+    const goVodEligible = rangeRead && goSidecar?.available() && isGoVodRangeEligible(targetUrl, req.headers.range, castState.getSnapshot());
     if (quarkEligible || goVodEligible) {
       if (goSidecar?.available()) {
         try {
@@ -415,12 +480,14 @@ function createProxyRouter(options = {}) {
         }
       }
     }
-    const cacheable = req.method === 'GET' && !req.headers.range && !req.headers['if-range'] && cache.eligible(cacheKey);
     // Dynamic request URLs differ from the stable playlist cache keys.
     // Only the receiver can refresh these URLs immediately before fetching.
-    if (cacheable && !mediaHeaders.hasPlaylistContext(headerContext, targetUrl) && goSidecar?.available()) {
+    // The browser's VOD loader owns its own cancellable lookahead. Keep its
+    // completed segments in the local cache without starting another queue.
+    if (cacheable && !preview && req.headers['x-mobiletv-prefetch'] !== 'client' &&
+        !mediaHeaders.hasPlaylistContext(headerContext, targetUrl) && goSidecar?.available()) {
       try {
-        const entry = await goSidecar.openSegment(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, cacheScope, req.headers, controller.signal);
+        const entry = await goSidecar.openSegment(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, cacheScope, {}, controller.signal);
         if (clientClosed) { entry?.stream?.destroy(); return; }
         if (entry) {
           res.status(entry.status).set(entry.headers);
@@ -449,7 +516,7 @@ function createProxyRouter(options = {}) {
         res.status(200).set(entry.headers).set('X-Media-Cache', shared ? 'COALESCED' : 'HIT').end(entry.body);
         return;
       }
-      cacheFill = cache.begin(cacheKey);
+      if (!preview) cacheFill = cache.begin(cacheKey);
     }
     // The player sees the local proxy URL, even when the upstream redirected.
     function sendRedirects(result) {
@@ -518,12 +585,12 @@ function createProxyRouter(options = {}) {
         const filtered = await adFilter.filter(bodyText, finalUrl);
         if (clientClosed || res.destroyed || res.headersSent) return;
         bodyText = filtered.content;
-        cache.registerPlaylist(bodyText, finalUrl, cacheScope);
-        if (!mediaHeaders.hasPlaylistContext(headerContext, finalUrl) && goSidecar?.available()) {
+        if (!preview) cache.registerPlaylist(bodyText, finalUrl, cacheScope);
+        if (!preview && !mediaHeaders.hasPlaylistContext(headerContext, finalUrl) && goSidecar?.available()) {
           await goSidecar.registerPlaylist(bodyText, finalUrl, cacheScope, upstreamHeaders);
           if (clientClosed || res.destroyed || res.headersSent) return;
         }
-        const rewritten = rewriteM3u8(bodyText, finalUrl, explicitReferer, headerContext);
+        const rewritten = rewriteM3u8(bodyText, finalUrl, explicitReferer, headerContext, preview);
         sendRedirects(opened);
         res.status(upRes.statusCode || 200);
         res.set({
@@ -678,12 +745,24 @@ function createProxyRouter(options = {}) {
       args.push('-threads', subtitleBurn ? '2' : '4', '-filter_threads', '1', '-filter_complex_threads', '1');
     }
 
-    if (/^https?:/i.test(targetUrl)) {
-      args.push('-headers', headerLines, '-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '2');
+    // FFmpeg also reads remote files (including separate DASH video tracks).
+    // Route the video through the same cache. Audio must not move its window.
+    const playlist = mediaHeaders.hasPlaylistContext(headerContext, targetUrl) ||
+      (!isLive && /^https?:/i.test(targetUrl) && /\.m3u8?$/i.test(targetUrl.split(/[?#]/)[0]));
+    const throughProxy = playlist || (goSidecar?.available() && isGoVodRangeEligible(targetUrl, 'bytes=0-', snapshot));
+    let inputUrl = targetUrl;
+    if (throughProxy) {
+      const query = new URLSearchParams({ url: targetUrl });
+      if (headerContext) query.set('headerContext', headerContext);
+      if (explicitReferer) query.set('referer', explicitReferer);
+      if (playlist) query.set('hls', '1');
+      inputUrl = `http://127.0.0.1:${req.socket.localPort}/api/proxy?${query}`;
     }
-
+    if (/^https?:/i.test(targetUrl)) {
+      if (!throughProxy) args.push('-headers', headerLines);
+      args.push('-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '2');
+    }
     if (startPosition > 0) args.push('-ss', String(startPosition));
-    let inputUrl = mediaHeaders.hasPlaylistContext(headerContext, targetUrl) ? `http://127.0.0.1:${req.socket.localPort}/api/proxy?url=${encodeURIComponent(targetUrl)}&headerContext=${encodeURIComponent(headerContext)}&hls=1` : targetUrl;
     if (startPosition > 0) {
       try {
         const proxy = new URL(inputUrl);
@@ -838,4 +917,5 @@ module.exports = {
   resolveUpstreamHeaders,
   openUpstreamStream,
   boundedOriginalRange,
+  isGoVodRangeEligible,
 };

@@ -6,6 +6,8 @@
   const MiB = 1024 * 1024;
   const maxSpeculativeBytes = 16 * MiB;
   const targetBytes = 80 * MiB;
+  // This loader already coordinates foreground and speculative segment reads.
+  const segmentHeaders = () => ({ 'X-MobileTV-Prefetch': 'client' });
 
   function create(Hls) {
     const Loader = Hls.DefaultConfig.loader;
@@ -92,7 +94,7 @@
 
     function preload(frag, config) {
       const loader = new Loader(engine.config);
-      const context = { type: 'media-fragment', frag, part: null, url: frag.url, responseType: 'arraybuffer', headers: {} };
+      const context = { type: 'media-fragment', frag, part: null, url: frag.url, responseType: 'arraybuffer', headers: segmentHeaders() };
       let resolve;
       const promise = new Promise(done => { resolve = done; });
       const job = { promise, url: context.url, cancel() {
@@ -136,6 +138,7 @@
             !eligible(frag) || Object.keys(context.headers || {}).length) {
           return super.load(context, config, callbacks);
         }
+        context.headers = segmentHeaders();
         const job = pending.get(frag);
         if (!job || job.url !== context.url || fragments[index] !== frag) {
           // First request or a jump. Give it the full connection until it finishes.

@@ -15,6 +15,25 @@ import (
 	"time"
 )
 
+func TestUncacheableSegmentsDoNotStartSpeculativeDownloads(t *testing.T) {
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=0")
+		_, _ = w.Write([]byte("data"))
+	}))
+	defer origin.Close()
+	cache := NewSegmentCache()
+	defer cache.Close()
+	cache.RegisterPlaylist("#EXTM3U\n#EXTINF:2,\na.ts\n#EXTINF:2,\nb.ts\n#EXT-X-ENDLIST\n", origin.URL+"/index.m3u8", "test", http.Header{})
+	r := httptest.NewRequest(http.MethodGet, "/proxy/segment", nil)
+	w := httptest.NewRecorder()
+	cache.ServeSegment(w, r, origin.URL+"/a.ts", http.Header{}, "test")
+	cache.mu.Lock()
+	defer cache.mu.Unlock()
+	if w.Body.String() != "data" || cache.prefetching != 0 || len(cache.failedUntil) != 0 || len(cache.entries) != 0 {
+		t.Fatal("max-age=0 response should be streamed once without prefetching")
+	}
+}
+
 func TestSegmentCacheCoalescePrefetchAndBounds(t *testing.T) {
 	var hits sync.Map
 	var maxInFlight, curInFlight atomic.Int32

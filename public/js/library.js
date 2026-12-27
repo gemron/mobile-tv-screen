@@ -962,7 +962,11 @@
   function updateControls() {
     window.MobileTVSkips?.setState(window.MobileTVPlayerState?.());
     const playback = currentPlayback(); $('libraryPlayerTools').hidden = !playback;
-    if (!playback) { $('libraryChannelDrawer').hidden = true; $('libraryChannelOsd').hidden = true; return; }
+    if (!playback) {
+      $('libraryPlayerPrevious').hidden = $('libraryPlayerNext').hidden = true;
+      $('libraryChannelDrawer').hidden = $('libraryChannelOsd').hidden = true;
+      return;
+    }
     const vod = playback.kind === 'vod';
     $('libraryPlayerTitle').textContent = vod ? `${playback.index + 1} / ${playback.episodes.length} 集` : playback.title;
     const liveEvent=vod&&Boolean(window.MobileTVPlayerState?.()?.metadata?.isLive),multiple=vod&&!liveEvent&&playback.episodes.length>1;

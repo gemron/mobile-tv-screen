@@ -29,10 +29,10 @@ async function profiles() {
     assert.ok(cache.stats().aheadBytes < highBitrate, 'low bitrate does not prefetch the entire maximum window');
     assert.equal(cache.stats().targetSeconds, 180);
     assert.ok(cache.stats().aheadBytes >= 96 * MIB && cache.stats().aheadBytes <= 384 * MIB);
-    for (const [width, height, label, capacity] of [[720,1280,'720p',64],[1920,1080,'1080p',128],[2560,1440,'2K',256],[2160,3840,'4K',512]]) {
+    for (const [width, height, label, capacity] of [[426,240,'标清',32],[854,480,'标清',32],[720,1280,'720p',64],[1920,1080,'1080p',128],[2560,1440,'2K',256],[2160,3840,'4K',512],[7680,4320,'8K',512]]) {
       cache.setPlaybackInfo({ width, height, duration: 6000 }, original);
       assert.equal(cache.stats().profile, label); assert.equal(cache.stats().maxBytes, capacity * MIB);
-      assert.equal(cache.stats().parallelLimit, label === '4K' ? 384 : label === '2K' ? 192 : 96);
+      assert.equal(cache.stats().parallelLimit, capacity === 512 ? 384 : capacity === 256 ? 192 : 96);
     }
     assert.equal(cache.setPlaybackInfo({ width: 40000, height: 2160 }, original), false);
     cache.setPlaybackInfo({width:1920,height:1080,duration:.05},original);

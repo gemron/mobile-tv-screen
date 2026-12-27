@@ -3,6 +3,7 @@ const { Readable } = require('stream');
 const { setTimeout: delay } = require('timers/promises');
 const MIB = 1024 * 1024;
 const BUFFER_PROFILES = [
+  { edge: 6400, label: '8K', max: 512, minAhead: 128, maxAhead: 384, seconds: 180 },
   { edge: 3200, label: '4K', max: 512, minAhead: 96, maxAhead: 384, seconds: 180 },
   { edge: 2304, label: '2K', max: 256, minAhead: 64, maxAhead: 192, seconds: 150 },
   { edge: 1600, label: '1080p', max: 128, minAhead: 32, maxAhead: 96, seconds: 120 },

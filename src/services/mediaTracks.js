@@ -42,7 +42,7 @@ function childOutput(executable, args, { signal, maxBytes = 128 * 1024, input } 
 class MediaTracks {
   constructor({ resolveSource, open, snapshot }) { this.resolveSource = resolveSource; this.open = open; this.snapshot = snapshot; this.cache = new Map(); this.controllers = new Set(); }
   current(sessionId) { const state = this.snapshot(); if (!state.url || ['IDLE', 'STOPPED'].includes(state.status) || Number(sessionId) !== state.sessionId) throw failure('播放已切换，请重新读取音轨和字幕', 409); return state; }
-  async input(state, signal, work, { budget = 96 * 1024 * 1024, probe = false } = {}) {
+  async input(state, signal, work, { budget = 96 * 1024 * 1024, probe = false, preview = false } = {}) {
     const source = this.resolveSource(state);
     // HLS already has a credential-scoped local proxy and segment cache.
     if (source.playlist) return work(source.url);
@@ -52,8 +52,9 @@ class MediaTracks {
     const cache = new OriginalRangeCache({
       open: async (...args) => { if (cache.receivedBytes + directBytes > budget) throw failure('轨道读取超过本次流量上限', 413); return pool.open(...args); },
       maxBytes: 16 * 1024 * 1024,
-      concurrency: probe ? (quark ? 8 : 4) : (quark ? 64 : 16),
-      ahead: probe ? (quark ? 4 : 2) : (quark ? 48 : 16),
+      concurrency: preview ? 1 : probe ? (quark ? 8 : 4) : (quark ? 64 : 16),
+      ahead: preview ? 0 : probe ? (quark ? 4 : 2) : (quark ? 48 : 16),
+      ...(preview ? { maxRetries: 0 } : {}),
     });
     let rangeSupported = true;
     const token = '/' + randomBytes(16).toString('hex');
@@ -111,6 +112,42 @@ class MediaTracks {
     try { const result = await work(state, bounded); this.current(sessionId); return result; }
     finally { this.controllers.delete(controller); }
   }
+  async preview(sessionId, position, signal) {
+    const state = this.current(sessionId);
+    if (state.mediaType !== 'video' || state.metadata?.isLive || state.output ||
+        !Number.isFinite(position) || position < 0 || position > 604800) {
+      throw failure('当前内容不支持画面预览', 400);
+    }
+    const end = Number(state.duration || state.metadata?.duration);
+    const at = Math.min(position, end > 0 ? Math.max(0, end - 0.08) : position);
+    const key = state.sessionId + ':' + at.toFixed(3);
+    this.frames ??= new Map();
+    if (this.frames.has(key)) return this.frames.get(key);
+    if (this.frameJob && !this.frameJob.aborted) throw failure('正在读取预览', 429);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(7000)]);
+    this.frameJob = deadline;
+    try {
+      const jpeg = await this.operation(sessionId, deadline, (current, bounded) =>
+        this.input(current, bounded, input => childOutput('ffmpeg', [
+          '-hide_banner', '-loglevel', 'error', '-nostdin', '-threads', '2', '-filter_threads', '1',
+          '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-rw_timeout', '4000000',
+          '-analyzeduration', '750000', '-probesize', '524288',
+          ...(new URL(input).searchParams.get('hls') === '1'
+            ? ['-headers', 'X-MobileTV-Preview: 1\r\n', '-http_multiple', '0'] : []),
+          '-ss', at.toFixed(3), '-i', input, '-map', '0:V:0', '-an', '-sn', '-dn',
+          // Fit the display aspect ratio even on system FFmpeg builds without reset_sar.
+          '-vf', "scale='max(2,trunc(min(320,180*dar)/2)*2)':'max(2,trunc(min(180,320/dar)/2)*2)'",
+          '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1',
+        ], { signal: bounded, maxBytes: 192 * 1024 }), { preview: true, budget: 12 * 1024 * 1024 }));
+      deadline.throwIfAborted();
+      if (jpeg.length < 4 || jpeg[0] !== 255 || jpeg[1] !== 216) throw failure('没有可用的预览帧', 404);
+      if (this.frames.size >= 48) this.frames.delete(this.frames.keys().next().value);
+      this.frames.set(key, jpeg);
+      return jpeg;
+    } finally {
+      if (this.frameJob === deadline) this.frameJob = null;
+    }
+  }
   async list(sessionId, signal) {
     const state = this.current(sessionId), key = state.sessionId + ':' + state.url;
     if (this.cache.has(key)) return this.cache.get(key);
@@ -161,7 +198,11 @@ class MediaTracks {
       return { sessionId: state.sessionId, name: selected.title || selected.language + ' · 内置字幕', cues, from, to: from + duration };
     });
   }
-  reset() { for (const controller of this.controllers) controller.abort(); }
+  reset() {
+    for (const controller of this.controllers) controller.abort();
+    this.frames?.clear();
+    this.frameJob = null;
+  }
   setState(state) { if (this.sessionId !== state.sessionId) { this.reset(); this.sessionId = state.sessionId; } }
   close() { this.reset(); this.cache.clear(); }
 }

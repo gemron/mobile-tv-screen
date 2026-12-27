@@ -12,6 +12,7 @@
   <link rel="stylesheet" href="/css/workspace.css" />
   <link rel="stylesheet" href="/css/output.css" />
   <link rel="stylesheet" href="/css/music.css" />
+  <link rel="stylesheet" href="/css/player.css" />
 </head>
 <body class="tv-workspace">
   <header class="topbar">
@@ -198,8 +199,6 @@
       <div class="player-header-actions">
         <div class="library-player-tools" id="libraryPlayerTools" aria-label="剧集与播放线路" hidden>
           <span id="libraryPlayerTitle" hidden></span>
-          <button class="btn player-step" id="libraryPlayerPrevious" aria-label="上一集" title="上一集 (P)"><svg class="icon previous-icon"><use href="/icons.svg#chevron" /></svg></button>
-          <button class="btn player-step" id="libraryPlayerNext" aria-label="下一集" title="下一集 (N)"><svg class="icon"><use href="/icons.svg#chevron" /></svg></button>
           <button class="btn" id="libraryChooseEpisode">选集</button><button class="btn" id="libraryChannelToggle" hidden>频道表</button>
           <button class="btn" id="libraryPlayerFavorite" aria-pressed="false">☆ 收藏</button><button class="btn" id="librarySwitchLine" hidden>换线</button>
           <label id="libraryQualityLabel" hidden><select class="library-select" id="libraryQuality" aria-label="视频画质"></select></label>
@@ -209,14 +208,35 @@
         <button class="btn player-stop" id="btnStopCast">结束投屏<svg class="icon"><use href="/icons.svg#close" /></svg></button>
       </div>
     </div>
-    <div class="player-bottom-hud"><div class="seek-row" id="seekRow"><span class="time-label" id="lblCurrentTime">00:00</span><div class="seek-track" id="seekTrack"><div class="seek-buffered" id="seekBuffered" aria-hidden="true"></div><div class="seek-played" id="seekPlayed" aria-hidden="true"></div><span class="seek-preview" id="seekPreview" aria-hidden="true" hidden></span><input class="seek-slider" id="seekSlider" aria-label="播放进度" type="range" min="0" max="100" step="0.5" value="0" /></div><span class="time-label" id="lblDuration">00:00</span></div>
-      <div class="controls-row"><div class="controls-group"><button class="btn" id="btnRewind15" title="后退 15 秒"><svg class="icon"><use href="/icons.svg#rewind" /></svg>15</button><button class="btn btn-primary player-play" id="btnPlayPause" title="播放 / 暂停 (空格)">暂停</button><button class="btn" id="btnForward15" title="前进 15 秒">15<svg class="icon"><use href="/icons.svg#forward" /></svg></button><span class="control-divider"></span><button class="btn" id="btnMute" title="静音 (M)">静音</button><input id="volumeSlider" aria-label="音量" type="range" min="0" max="100" value="80" /></div>
+    <div class="player-bottom-hud">
+      <div class="seek-row" id="seekRow">
+        <div class="seek-track" id="seekTrack">
+          <div class="seek-buffered" id="seekBuffered" aria-hidden="true"></div>
+          <div class="seek-played" id="seekPlayed" aria-hidden="true"></div>
+          <div class="seek-preview" id="seekPreview" aria-hidden="true" hidden>
+            <img id="seekFrame" alt="" hidden />
+            <span id="seekTime"></span>
+          </div>
+          <input class="seek-slider" id="seekSlider" title="" aria-label="播放进度" type="range" min="0" max="100" step="0.5" value="0" />
+        </div>
+      </div>
+      <div class="controls-row">
+        <div class="controls-group transport">
+          <button class="btn" id="libraryPlayerPrevious" aria-label="上一集" title="上一集 (P)" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#previous" /></svg></button>
+          <button class="btn" id="btnPlayPause" aria-label="暂停" title="暂停 (K / 空格)"><svg class="icon" aria-hidden="true"><use href="/icons.svg#play" /></svg><svg class="icon" aria-hidden="true"><use href="/icons.svg#pause" /></svg></button>
+          <button class="btn" id="libraryPlayerNext" aria-label="下一集" title="下一集 (N)" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#next" /></svg></button>
+          <button class="btn" id="btnMute" aria-label="静音" title="静音 (M)"><svg class="icon" aria-hidden="true"><use href="/icons.svg#volume" /></svg><svg class="icon" aria-hidden="true"><use href="/icons.svg#volume-off" /></svg></button>
+          <input id="volumeSlider" aria-label="音量" type="range" min="0" max="100" value="80" />
+          <span class="player-time"><span id="lblCurrentTime">00:00</span> / <span id="lblDuration">00:00</span></span>
+          <button class="btn skip-button" id="btnRewind15" aria-label="后退 15 秒" title="后退 15 秒"><svg class="icon" aria-hidden="true"><use href="/icons.svg#rewind" /></svg>15</button>
+          <button class="btn skip-button" id="btnForward15" aria-label="前进 15 秒" title="前进 15 秒">15<svg class="icon" aria-hidden="true"><use href="/icons.svg#forward" /></svg></button>
+        </div>
       <div class="hls-transfer" id="hlsTransfer" hidden title="最近 4 秒的分片下载速度和当前进度起可连续播放的时长">
         <span>下载 <strong id="hlsSpeed">—</strong></span><span>可播 <strong id="hlsAhead">0 秒</strong></span>
       </div>
       <div class="controls-group playback-actions"><select class="hud-select" id="selectRate" aria-label="播放速度"><option value="0.5">0.5×</option><option value="0.75">0.75×</option><option value="1" selected>1.0×</option><option value="1.25">1.25×</option><option value="1.5">1.5×</option><option value="1.75">1.75×</option><option value="2">2.0×</option></select>
         <details class="player-rate" id="playerRate" hidden><summary class="btn" aria-label="播放速度，当前 1 倍" aria-haspopup="menu" aria-controls="playerRateMenu"><span id="playerRateLabel">倍速</span><svg class="icon"><use href="/icons.svg#chevron" /></svg></summary><div class="player-rate-panel"><p>播放速度</p><div id="playerRateMenu" role="menu" aria-label="选择播放速度"></div></div></details>
-        <button class="btn" id="btnSubtitles" title="字幕搜索与选择 (S)" aria-pressed="false"><span class="subtitle-badge">CC</span><span>字幕</span></button><details class="player-options" id="playerOptions"><summary class="btn" title="播放设置"><svg class="icon"><use href="/icons.svg#settings" /></svg><span>设置</span></summary><div class="player-options-panel"><div class="player-options-heading"><h3>播放设置</h3><button class="icon-btn" id="btnClosePlayerOptions" type="button" aria-label="关闭播放设置"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div>
+        <button class="btn" id="btnSubtitles" title="字幕搜索与选择 (S)" aria-label="字幕搜索与选择" aria-pressed="false"><span class="subtitle-badge">CC</span><span>字幕</span></button><details class="player-options" id="playerOptions"><summary class="btn" title="播放设置" aria-label="播放设置"><svg class="icon"><use href="/icons.svg#gear" /></svg><span>设置</span></summary><div class="player-options-panel"><div class="player-options-heading"><h3>播放设置</h3><button class="icon-btn" id="btnClosePlayerOptions" type="button" aria-label="关闭播放设置"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div>
             <fieldset id="playerDetail" class="player-detail" hidden>
               <legend>画面细节</legend>
               <div class="detail-choices">
@@ -224,8 +244,9 @@
                 <label><input name="mpvDetail" type="radio" value="sharp"><span>轻度锐化</span></label>
               </div>
             </fieldset>
-            <label for="selectStreamMode">连接方式</label><select class="hud-select" id="selectStreamMode"><option value="auto">自动选择（推荐）</option><option value="direct">直接连接</option><option value="proxy">通过电脑转发</option><option value="transcode">格式兼容（保留视频）</option></select><details class="skip-settings" id="skipSettings"><summary>片头 / 片尾<span id="skipBadge">未设置</span></summary><form id="skipForm"><div class="skip-times"><label>片头（秒）<input class="input-box" id="skipIntro" type="number" min="0" max="1800" step="1" value="0" required /></label><label>片尾（秒）<input class="input-box" id="skipEnding" type="number" min="0" max="1800" step="1" value="0" required /></label></div><label class="skip-enable"><input type="checkbox" id="skipEnabled" checked /> 自动跳过</label><p class="quality-note" id="skipContext"></p><p class="quality-note">片尾开启连播时进入下一集，否则暂停；手动回看片头不会重复跳转。</p><div class="skip-save"><button class="btn" type="submit">保存并应用</button><span id="skipStatus" role="status"></span></div></form></details><section class="media-track-settings"><label for="mediaAudioTrack">音轨</label><select class="hud-select" id="mediaAudioTrack" disabled><option value="">自动音轨</option></select><button class="text-button" id="mediaTracksRead" type="button">读取音轨 / 内置字幕</button><p class="quality-note" id="mediaTracksStatus" role="status"></p></section><div class="options-buttons"><button class="btn" id="btnRotate">旋转 0°</button><button class="btn" id="btnFitMode">比例：适应</button><button class="btn" id="btnSnapshot">截取画面</button><button class="btn" id="btnPip">画中画</button><button class="btn" id="btnResyncVideo" type="button" hidden>重新同步音画</button></div><div class="resolution-readout"><span>实际分辨率</span><strong id="videoResolution">等待视频数据</strong></div><p class="quality-note">切换连接方式不会提高片源分辨率。</p><div class="player-diagnostics"><span id="metricProto">--</span><span id="metricPerf">正在获取播放状态</span><span id="metricBuffer" hidden></span><span id="metricRemux" hidden></span></div><button class="text-button" id="btnHudLogs">查看连接诊断<svg class="icon"><use href="/icons.svg#arrow" /></svg></button></div></details>
-        <button class="btn" id="btnFullscreen" title="全屏 (F)"><svg class="icon"><use href="/icons.svg#fullscreen" /></svg><span>全屏</span></button></div></div>
+            <label for="selectStreamMode">连接方式</label><select class="hud-select" id="selectStreamMode"><option value="auto">自动选择（推荐）</option><option value="direct">直接连接</option><option value="proxy">通过电脑转发</option><option value="transcode">格式兼容（保留视频）</option></select><details class="skip-settings" id="skipSettings"><summary>片头 / 片尾<span id="skipBadge">未设置</span></summary><form id="skipForm"><div class="skip-times"><label>片头（秒）<input class="input-box" id="skipIntro" type="number" min="0" max="1800" step="1" value="0" required /></label><label>片尾（秒）<input class="input-box" id="skipEnding" type="number" min="0" max="1800" step="1" value="0" required /></label></div><label class="skip-enable"><input type="checkbox" id="skipEnabled" checked /> 自动跳过</label><p class="quality-note" id="skipContext"></p><p class="quality-note">片尾开启连播时进入下一集，否则暂停；手动回看片头不会重复跳转。</p><div class="skip-save"><button class="btn" type="submit">保存并应用</button><span id="skipStatus" role="status"></span></div></form></details><section class="media-track-settings"><label for="mediaAudioTrack">音轨</label><select class="hud-select" id="mediaAudioTrack" disabled><option value="">自动音轨</option></select><button class="text-button" id="mediaTracksRead" type="button">读取音轨 / 内置字幕</button><p class="quality-note" id="mediaTracksStatus" role="status"></p></section><div class="options-buttons"><button class="btn" id="btnRotate">旋转 0°</button><button class="btn" id="btnFitMode">比例：适应</button><button class="btn" id="btnSnapshot">截取画面</button><button class="btn" id="btnResyncVideo" type="button" hidden>重新同步音画</button></div><div class="resolution-readout"><span>实际分辨率</span><strong id="videoResolution">等待视频数据</strong></div><p class="quality-note">切换连接方式不会提高片源分辨率。</p><div class="player-diagnostics"><span id="metricProto">--</span><span id="metricPerf">正在获取播放状态</span><span id="metricBuffer" hidden></span><span id="metricRemux" hidden></span></div><button class="text-button" id="btnHudLogs">查看连接诊断<svg class="icon"><use href="/icons.svg#arrow" /></svg></button></div></details>
+          <button class="btn" id="btnPip" aria-label="画中画" title="画中画 (I)"><svg class="icon" aria-hidden="true"><use href="/icons.svg#pip" /></svg></button>
+        <button class="btn" id="btnFullscreen" aria-label="全屏" title="全屏 (F)"><svg class="icon"><use href="/icons.svg#fullscreen" /></svg><span>全屏</span></button></div></div>
     </div>
   </section>
 
@@ -297,7 +318,7 @@
     <p class="field-hint" id="subtitleImageStyleNote" hidden>图像字幕按原图合入画面。此处设置用于文字字幕。</p>
   </section>
 </dialog>
-  <dialog class="app-dialog keyboard-dialog" id="keyboardDialog" aria-labelledby="keyboardTitle"><div class="dialog-heading"><div><h2 id="keyboardTitle">键盘快捷键</h2></div><button class="icon-btn" id="btnCloseKeyboard" aria-label="关闭快捷键帮助"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="shortcut-list"><div><span>播放 / 暂停</span><span><kbd>Space</kbd> <kbd>K</kbd></span></div><div><span>后退 / 前进 10 秒</span><span><kbd>←</kbd> <kbd>→</kbd></span></div><div><span>调节音量</span><span><kbd>↓</kbd> <kbd>↑</kbd></span></div><div><span>上一集 / 上一台</span><kbd>P</kbd></div><div><span>下一集 / 下一台</span><kbd>N</kbd></div><div><span>静音 / 取消静音</span><kbd>M</kbd></div><div><span>进入 / 退出全屏</span><kbd>F</kbd></div><div><span>字幕搜索与选择</span><kbd>S</kbd></div><div><span>收起面板 / 退出全屏</span><kbd>Esc</kbd></div><div><span>定位链接或搜索框</span><kbd>/</kbd></div><div><span>查看快捷键</span><kbd>?</kbd></div></div><p class="field-hint">Tab 切换操作，Enter 确认。播放快捷键在投屏时生效。</p></dialog>
+  <dialog class="app-dialog keyboard-dialog" id="keyboardDialog" aria-labelledby="keyboardTitle"><div class="dialog-heading"><div><h2 id="keyboardTitle">键盘快捷键</h2></div><button class="icon-btn" id="btnCloseKeyboard" aria-label="关闭快捷键帮助"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="shortcut-list"><div><span>播放 / 暂停</span><span><kbd>Space</kbd> <kbd>K</kbd></span></div><div><span>后退 / 前进 5 秒</span><span><kbd>←</kbd> <kbd>→</kbd></span></div><div><span>后退 / 前进 10 秒</span><span><kbd>J</kbd> <kbd>L</kbd></span></div><div><span>跳到 0% 至 90%</span><span><kbd>0</kbd> – <kbd>9</kbd></span></div><div><span>开关字幕（点播）</span><kbd>C</kbd></div><div><span>画中画</span><kbd>I</kbd></div><div><span>调节音量</span><span><kbd>↓</kbd> <kbd>↑</kbd></span></div><div><span>上一集 / 上一台</span><kbd>P</kbd></div><div><span>下一集 / 下一台</span><kbd>N</kbd></div><div><span>静音 / 取消静音</span><kbd>M</kbd></div><div><span>进入 / 退出全屏</span><kbd>F</kbd></div><div><span>字幕搜索与选择</span><kbd>S</kbd></div><div><span>收起面板 / 退出全屏</span><kbd>Esc</kbd></div><div><span>定位链接或搜索框</span><kbd>/</kbd></div><div><span>查看快捷键</span><kbd>?</kbd></div></div><p class="field-hint">Tab 切换操作，Enter 确认。播放快捷键在投屏时生效。</p></dialog>
   <button class="log-backdrop" id="logBackdrop" aria-label="关闭连接诊断" hidden></button><aside class="log-drawer" id="logDrawer" role="dialog" aria-modal="true" aria-hidden="true" aria-label="连接诊断"><div class="log-header"><div><span class="eyebrow">CONNECTION</span><h2>连接诊断</h2></div><button class="icon-btn" id="btnCloseLogs" aria-label="关闭连接诊断"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="log-body" id="logBody"></div></aside>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/js/output.js"></script>

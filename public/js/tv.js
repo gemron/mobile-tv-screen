@@ -60,6 +60,8 @@
     lblDuration: $('lblDuration'),
     seekSlider: $('seekSlider'),
     seekPreview: $('seekPreview'),
+    seekTime: $('seekTime'),
+    seekFrame: $('seekFrame'),
     seekTrack: $('seekTrack'),
     seekBuffered: $('seekBuffered'),
     seekPlayed: $('seekPlayed'),
@@ -106,6 +108,8 @@
   let pendingStartUnit = 'auto';
   let fallbackStage = 0; // 0: initial, 1: proxy fallback, 2: transcode fallback
   let isUserSeeking = false;
+  let previewTimer = null;
+  let previewKey = '';
   let hudTimer = null;
   let viewportClickTimer = null;
   const viewportClickDelay = (window.mobileTVDoubleClickMs || 500) + 50;
@@ -638,7 +642,7 @@
         window.MobileTVSkips?.onTimeUpdate?.();
         window.MobileTVSubtitles?.sync?.();
         sendTelemetry(true);
-      } else if ((msg.event === 'end-file' && msg.reason === 'error') || msg.event === 'mpv-exit') {
+      } else if ((msg.event === 'end-file' && msg.reason === 'error') || msg.event === 'mpv-exit' || msg.event === 'mpv-surface-error') {
         console.warn('[mpv] fallback after event:', msg.event, msg.reason || '', msg.file_error || '');
         const resumeAt = mpvState.time;
         if (resumeAt > 0) {
@@ -648,7 +652,9 @@
         mpvFailedSession = activeSessionId;
         stopMpv();
         attachVideoOrAudioStream(activeUrl, activeStreamMode, resumeAt);
-        window.MobileTVUI?.toast?.('MPV 解码失败，已回退浏览器播放');
+        window.MobileTVUI?.toast?.(msg.event === 'mpv-surface-error'
+          ? '视频窗口未就绪，已切换到浏览器播放'
+          : 'MPV 解码失败，已回退浏览器播放');
       }
     });
   }
@@ -660,7 +666,7 @@
     els.retryStream.hidden = true;
     els.bufferingPill.classList.remove('loading');
     clearViewportClick();
-    els.seekPreview.hidden = true;
+    clearPreview();
     remuxPlayer?.destroy();
     remuxPlayer = null;
     preparedRanges=[];remuxRequestId='';
@@ -1102,12 +1108,14 @@
     els.hudSubtitle.textContent = localPlayback ? protocolName : `${protocolName || '投屏'} · ${snap.clientName || snap.clientIp || '局域网设备'}`;
     els.metricProto.textContent = protocolName || 'CAST';
     if (els.btnStopCast.firstChild?.nodeType === 3) els.btnStopCast.firstChild.nodeValue = localPlayback ? '返回列表' : '结束投屏';
-    els.btnPlayPause.textContent = snap.status === 'PLAYING' ? '暂停' : '播放';
+    labelControl(els.btnPlayPause, snap.status === 'PLAYING' ? '暂停' : '播放', 'K / 空格');
     els.selectStreamMode.value = activeStreamMode;
     els.selectRate.value = String(snap.playbackRate || 1);
     window.MobileTVPlaybackControls?.setRate(snap.playbackRate||1);
     els.volumeSlider.value = String(snap.volume ?? 80);
-    els.btnMute.textContent = snap.muted ? '取消静音' : '静音';
+    labelControl(els.btnMute, snap.muted ? '取消静音' : '静音', 'M');
+    els.btnPip.hidden = Boolean(snap.output || snap.mediaType !== 'video' ||
+      (!mpvApi?.togglePip && !document.pictureInPictureEnabled));
 
     if (snap.output) {
       if (!prev?.output || prev.sessionId !== snap.sessionId) {
@@ -1502,7 +1510,7 @@
     if (hudTimer) clearTimeout(hudTimer);
     if (currentState && !currentState.output && currentState.status === 'PLAYING') {
       hudTimer = setTimeout(() => {
-        if (!isUserSeeking && els.retryStream.hidden) els.playerStage.classList.add('hud-hidden');
+        if (!isUserSeeking && els.seekPreview.hidden && els.retryStream.hidden) els.playerStage.classList.add('hud-hidden');
       }, 3000);
     }
   }
@@ -1610,7 +1618,7 @@
       const background = gradients.join(',') || 'none';
       if (els.seekBuffered.style.background !== background) els.seekBuffered.style.background = background;
       els.seekPlayed.style.width = percent(pos) + '%';
-      els.seekTrack.title = `MPV 内存已缓存前方 ${ahead.toFixed(1)} 秒${behind > 0.5 ? ` / 后方 ${behind.toFixed(1)} 秒` : ''} · 浅灰蓝为已缓存区间，亮青色为已播放`;
+      els.seekTrack.title = `MPV 内存已缓存前方 ${ahead.toFixed(1)} 秒${behind > 0.5 ? ` / 后方 ${behind.toFixed(1)} 秒` : ''} · 浅灰蓝为已缓存区间，红色为已播放`;
       return;
     }
     // Each TimeRange is independent: seeking can leave several buffered islands.
@@ -1626,7 +1634,7 @@
     const background = gradients.join(',') || 'none'; if (els.seekBuffered.style.background !== background) els.seekBuffered.style.background = background;
     els.seekPlayed.style.width = percent(playbackPosition()) + '%';
     const local=playableAhead();
-    els.seekTrack.title = `本机可连续播放约 ${Math.floor(local)} 秒（播放器内 ${ahead.toFixed(1)} 秒）· 浅灰蓝为播放器缓冲，蓝色为已完成预读，亮青色为已播放`;
+    els.seekTrack.title = `本机可连续播放约 ${Math.floor(local)} 秒（播放器内 ${ahead.toFixed(1)} 秒）· 浅灰蓝为播放器缓冲，蓝色为已完成预读，红色为已播放`;
   }
   function playableAhead() {
     if (mpvActive) return Math.max(0, Number(mpvState.cacheDuration) || 0);
@@ -1794,30 +1802,69 @@
     postControl({ action: 'seek', position: duration > 0 ? Math.min(target, duration) : target });
   });
 
+  function labelControl(button, label, key) {
+    button.title = label + ' (' + key + ')';
+    button.setAttribute?.('aria-label', label);
+  }
+
+  function clearPreview() {
+    clearTimeout(previewTimer);
+    previewKey = '';
+    els.seekPreview.hidden = true;
+    els.seekFrame.hidden = true;
+    els.seekFrame.removeAttribute('src');
+  }
+
+  function showPreview(position, duration) {
+    if (!(duration > 0 && Number.isFinite(duration)) || currentState?.metadata?.isLive) return;
+    const ratio = Math.min(1, Math.max(0, position / duration));
+    const session = currentState.sessionId;
+    const key = session + ':' + position.toFixed(3);
+    if (previewKey === key) return;
+    clearPreview();
+    previewKey = key;
+    els.seekTime.textContent = formatSec(position);
+    els.seekPreview.style.left = `clamp(var(--preview-half), ${ratio * 100}%, 100% - var(--preview-half))`;
+    els.seekPreview.hidden = false;
+    if (currentState.mediaType !== 'video' || currentState.output) return;
+    // Cancelling the image request also stops its server-side decoder.
+    previewTimer = setTimeout(() => {
+      if (key !== previewKey || currentState?.sessionId !== session) return;
+      if (currentState.status === 'PLAYING' && (els.bufferingPill.classList.contains('show') ||
+          (mpvActive && mpvState.cacheDuration < 2 && playbackPosition() + 2 < duration))) return;
+      const image = els.seekFrame;
+      image.onload = () => {
+        if (previewKey === key && image.naturalWidth) image.hidden = false;
+      };
+      image.src = `/api/media/preview?sessionId=${session}&position=${position.toFixed(3)}`;
+    }, 170);
+  }
+
   els.seekSlider.addEventListener('input', () => {
     isUserSeeking = true;
     wakeHud();
     els.lblCurrentTime.textContent = formatSec(els.seekSlider.value);
+    showPreview(Number(els.seekSlider.value), playbackDuration());
     updateSeekBuffer();
   });
   els.seekSlider.addEventListener('change', () => {
     isUserSeeking = false;
+    clearPreview();
     wakeHud();
     postControl({ action: 'seek', position: Number(els.seekSlider.value) });
   });
   els.seekSlider.addEventListener('pointermove', event => {
     const duration = playbackDuration();
-    if (!Number.isFinite(duration) || duration <= 0 || event.pointerType === 'touch') return;
+    if (!Number.isFinite(duration) || duration <= 0 || event.pointerType === 'touch' || isUserSeeking) return;
     const { left, width } = els.seekSlider.getBoundingClientRect();
     if (!width) return;
     const ratio = Math.max(0, Math.min(1, (event.clientX - left) / width));
-    els.seekPreview.textContent = formatSec(duration * ratio);
-    els.seekPreview.style.left = `clamp(33px, ${ratio * 100}%, 100% - 33px)`;
-    els.seekPreview.hidden = false;
+    showPreview(duration * ratio, duration);
   });
   for (const type of ['pointerleave', 'pointercancel', 'blur']) {
     els.seekSlider.addEventListener(type, () => {
-      els.seekPreview.hidden = true;
+      clearPreview();
+      wakeHud();
       if (type !== 'pointerleave' && isUserSeeking) {
         isUserSeeking = false;
         els.seekSlider.value = playbackPosition();
@@ -1889,7 +1936,7 @@
       if (enabled && document.fullscreenElement) await document.exitFullscreen?.().catch(() => {});
       const res = await mpvApi.togglePip(enabled);
       desktopPip = Boolean(res?.active);
-      els.btnPip.textContent = desktopPip ? '退出画中画' : '画中画';
+      labelControl(els.btnPip, desktopPip ? '退出画中画' : '画中画', 'I');
       if (enabled && desktopPip && (!activeUrl || currentState?.output || currentState?.mediaType !== 'video')) {
         return setDesktopPip(false);
       }
@@ -1902,13 +1949,15 @@
     finally { els.btnPip.disabled = false; }
   }
 
+  els.tvVideo.addEventListener('enterpictureinpicture', () => labelControl(els.btnPip, '退出画中画', 'I'));
+  els.tvVideo.addEventListener('leavepictureinpicture', () => labelControl(els.btnPip, '画中画', 'I'));
   els.btnPip.addEventListener('click', async () => {
     // A native mini-window outlives a change of playback engine.
     if ((mpvActive || desktopPip) && mpvApi?.togglePip) return setDesktopPip(!desktopPip);
     if (document.pictureInPictureElement) {
       document.exitPictureInPicture?.();
     } else {
-      els.tvVideo.requestPictureInPicture?.().catch(() => {});
+      els.tvVideo.requestPictureInPicture?.().catch(() => window.MobileTVUI?.toast?.('当前无法使用画中画'));
     }
   });
 
@@ -1940,11 +1989,17 @@
     }
     if (!currentState || !['PLAYING', 'PAUSED', 'LOADING'].includes(currentState.status)) return;
     const output = currentState.output;
-    if (output && (output.status !== 'connected' || key === 's' ||
-        (!output.volumeControl && ['m', 'arrowup', 'arrowdown'].includes(key)) ||
-        (!output.seekable && ['arrowleft', 'arrowright'].includes(key)))) return;
-    if (key === 's') {
-      event.preventDefault(); if (!event.repeat && currentState.mediaType === 'video') window.MobileTVSubtitles?.open();
+    if (output && (output.status !== 'connected' || ['s', 'c', 'i'].includes(key) ||
+        (!output.volumeControl && ['m', 'arrowup', 'arrowdown'].includes(key)))) return;
+    if (key === 'i' && !els.btnPip.hidden) {
+      event.preventDefault();
+      if (!event.repeat) els.btnPip.click();
+    } else if (key === 's' || (key === 'c' && !currentState.metadata?.isLive && currentState.protocol !== 'Live')) {
+      event.preventDefault();
+      if (!event.repeat && currentState.mediaType === 'video') {
+        if (key === 'c') window.MobileTVSubtitles?.toggle();
+        else window.MobileTVSubtitles?.open();
+      }
     } else if (key === ' ' || key === 'k') {
       // Space retains native activation for focused controls.
       if (key === ' ' && event.target?.closest?.('button, summary, a[href]')) return;
@@ -1952,11 +2007,14 @@
       if (!event.repeat && ['video', 'audio'].includes(currentState.mediaType)) {
         postControl({ action: currentState.status === 'PLAYING' ? 'pause' : 'play' });
       }
-    } else if (key === 'arrowleft' || key === 'arrowright') {
-      if (currentState.metadata?.isLive || !['video', 'audio'].includes(currentState.mediaType)) return;
-      event.preventDefault();
-      const position = Math.max(0, playbackPosition() + (key === 'arrowright' ? 10 : -10));
+    } else if (['arrowleft', 'arrowright', 'j', 'l', 'home', 'end'].includes(key) || /^[0-9]$/.test(key)) {
+      if ((output && !output.seekable) || currentState.metadata?.isLive || !['video', 'audio'].includes(currentState.mediaType)) return;
       const duration = playbackDuration();
+      const delta = { arrowleft: -5, arrowright: 5, j: -10, l: 10 }[key];
+      if (!delta && !(duration > 0 && Number.isFinite(duration))) return;
+      event.preventDefault();
+      const position = delta ? Math.max(0, playbackPosition() + delta)
+        : key === 'home' ? 0 : key === 'end' ? duration : duration * Number(key) / 10;
       postControl({ action: 'seek', position: duration > 0 ? Math.min(position, duration) : position });
     } else if (key === 'arrowup' || key === 'arrowdown') {
       event.preventDefault();

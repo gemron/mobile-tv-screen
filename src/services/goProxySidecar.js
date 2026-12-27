@@ -31,6 +31,7 @@ class GoProxySidecar {
     this.port = 0;
     this.closed = false;
     this.readyPromise = null;
+    this.retryAfter = 0;
     this.agent = new http.Agent({ keepAlive: true, maxSockets: 64, maxFreeSockets: 16 });
     this.lastStats = {
       active: false, engine: 'go-sidecar', profile: '默认', highBitrate: false, targetSeconds: 0,
@@ -57,32 +58,47 @@ class GoProxySidecar {
   isReady() { return Boolean(this.port > 0 && !this.closed && this.child && !this.child.killed); }
 
   start() {
-    if (this.readyPromise || !this.binary || this.closed) return this.readyPromise;
+    if (!this.available() || Date.now() < this.retryAfter) return Promise.resolve(false);
+    if (this.readyPromise) return this.readyPromise;
+    let child;
+    try {
+      child = spawn(this.binary, [], {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        windowsHide: true,
+        env: { ...process.env, MOBILETV_PROXY_TOKEN: this.token },
+      });
+    } catch {
+      this.retryAfter = Date.now() + 1000;
+      return Promise.resolve(false);
+    }
+    this.child = child;
     this.readyPromise = new Promise(resolve => {
       let settled = false;
       const done = ok => { if (!settled) { settled = true; clearTimeout(timer); resolve(ok); } };
-      let child;
-      try {
-        child = spawn(this.binary, [], {
-          stdio: ['pipe', 'pipe', 'pipe'],
-          windowsHide: true,
-          env: { ...process.env, MOBILETV_PROXY_TOKEN: this.token },
-        });
-      } catch {
-        this.child = null;
-        done(false);
-        return;
-      }
-      this.child = child;
       child.unref?.();
       child.stdin?.unref?.();
       child.stdout?.unref?.();
       child.stderr?.unref?.();
-      const timer = setTimeout(() => { done(false); try { child.kill(); } catch { /* Ignore */ } }, 5000);
+      const disconnected = () => {
+        if (this.child === child) {
+          if (!settled) this.retryAfter = Date.now() + 1000;
+          this.port = 0;
+          this.child = null;
+          this.readyPromise = null;
+          this.stopPolling();
+        }
+        done(false);
+      };
+      const failed = () => {
+        if (this.child !== child) return;
+        disconnected();
+        try { child.kill(); } catch { /* Already gone */ }
+      };
+      const timer = setTimeout(failed, 5000);
       timer.unref?.();
       let stdout = '';
       child.stdout.on('data', chunk => {
-        if (this.port > 0) return;
+        if (this.child !== child || this.port > 0 || this.closed) return;
         stdout += chunk.toString('utf8');
         const nl = stdout.indexOf('\n');
         if (nl < 0) return;
@@ -99,16 +115,11 @@ class GoProxySidecar {
             return;
           }
         } catch { /* Fall through */ }
-        done(false);
+        failed();
       });
       child.stderr.resume();
-      child.on('error', () => { this.port = 0; this.child = null; done(false); });
-      child.on('exit', () => {
-        this.port = 0;
-        if (this.child === child) this.child = null;
-        this.stopPolling();
-        done(false);
-      });
+      child.on('error', failed);
+      child.on('exit', disconnected);
     });
     return this.readyPromise;
   }
