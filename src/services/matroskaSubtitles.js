@@ -102,7 +102,7 @@ class RangeReader {
   constructor(source, open, signal) {
     this.source = source;
     this.signal = signal;
-    this.pool = new OriginalHttpPool({ fallback: open });
+    this.pool = source.center ? source.center.reader(source, open) : new OriginalHttpPool({ fallback: open });
     this.cache = new Map();
     this.bytes = 0;
     this.total = Infinity;

@@ -74,7 +74,7 @@ async function run() {
     if (offline) return res.status(503).end();
     next();
   });
-  origin.use(express.static(dir));
+  origin.use(express.static(dir, { maxAge: 60000 }));
   const upstream = http.createServer(origin);
   const router = createProxyRouter({ dataDir: dir });
   const app = express();
@@ -103,6 +103,23 @@ async function run() {
       const replay = await fetch(url, { headers: { Range: 'bytes=0-' }, signal: AbortSignal.timeout(15000) });
       assert.deepEqual(Buffer.from(await replay.arrayBuffer()), fs.readFileSync(file));
       await decode(url, width, height);
+      if ((ext === 'mp4' && height === 240) || (ext === 'mkv' && height === 2160)) {
+        const media = new URL('/api/media/', url);
+        const query = '?sessionId=' + snapshot.sessionId;
+        const beforeHits = router.cacheCenter.stats().reuse.rangeHits;
+        const frame = await fetch(new URL('preview' + query + '&position=0.04', media));
+        assert.equal(frame.status, 200, name + ': offline preview');
+        assert.equal(Buffer.from(await frame.arrayBuffer()).readUInt16BE(), 0xffd8);
+        const tracks = await fetch(new URL('tracks' + query, media));
+        assert.equal(tracks.status, 200, name + ': offline track probe');
+        assert.equal((await tracks.json()).video.width, width);
+        if (ext === 'mp4') {
+          const clock = await fetch(new URL('audio-clock' + query, media));
+          assert.equal(clock.status, 200);
+          assert.equal((await clock.json()).needsSync, false);
+        }
+        assert.ok(router.cacheCenter.stats().reuse.rangeHits >= beforeHits + 2);
+      }
       if (ext === 'mp4' && height === 240) {
         for (const reencode of [0, 1]) {
           const transcode = new URL('/api/transcode', url);

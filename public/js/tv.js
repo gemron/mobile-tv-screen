@@ -1381,6 +1381,8 @@
           sessionId: activeSessionId,
           position: playbackPosition(),
           duration: playbackDuration(),
+          bufferAhead: playableAhead(),
+          buffering: mpvActive ? mpvState.buffering : v.seeking || (!v.paused && v.readyState < 3),
           videoWidth: mpvActive ? mpvState.width || 0 : v.readyState >= 1 ? v.videoWidth || 0 : 0,
           videoHeight: mpvActive ? mpvState.height || 0 : v.readyState >= 1 ? v.videoHeight || 0 : 0,
           // Loading metadata can report paused before autoplay completes.

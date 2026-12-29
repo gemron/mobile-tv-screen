@@ -55,16 +55,17 @@ var (
 )
 
 type cacheEntry struct {
-	key      string
-	sourceID string
-	index    int64
-	metadata bool
-	total    int64
-	ctype    string
-	etag     string
-	modified string
-	body     []byte
-	seq      uint64 // monotonic insertion/touch order
+	shareUntil time.Time
+	key        string
+	sourceID   string
+	index      int64
+	metadata   bool
+	total      int64
+	ctype      string
+	etag       string
+	modified   string
+	body       []byte
+	seq        uint64 // monotonic insertion/touch order
 }
 
 type blockMeta struct {
@@ -75,6 +76,7 @@ type blockMeta struct {
 }
 
 type blockJob struct {
+	published chan struct{} // closed after a running fill publishes or fails
 	key       string
 	source    *cacheSource
 	index     int64
@@ -104,14 +106,15 @@ type blockJob struct {
 func newBlockJob(key string, src *cacheSource, index int64, demand bool) *blockJob {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &blockJob{
-		key:    key,
-		source: src,
-		index:  index,
-		demand: demand,
-		ctx:    ctx,
-		cancel: cancel,
-		metaCh: make(chan struct{}),
-		wake:   make(chan struct{}),
+		published: make(chan struct{}),
+		key:       key,
+		source:    src,
+		index:     index,
+		demand:    demand,
+		ctx:       ctx,
+		cancel:    cancel,
+		metaCh:    make(chan struct{}),
+		wake:      make(chan struct{}),
 	}
 }
 
@@ -682,6 +685,7 @@ func (c *OriginalCache) pumpLocked() {
 }
 
 func (c *OriginalCache) fetchJob(j *blockJob) {
+	defer close(j.published)
 	var (
 		finalEntry *cacheEntry
 		finalErr   error
@@ -722,6 +726,7 @@ func (c *OriginalCache) fetchJob(j *blockJob) {
 	}()
 
 	start := j.index * c.blockBytes
+	shareUntil := time.Now().Add(2 * time.Minute)
 	end := start + c.blockBytes - 1
 	var (
 		receivedLen int64
@@ -833,6 +838,7 @@ func (c *OriginalCache) fetchJob(j *blockJob) {
 			return
 		}
 		gotStart, _ := strconv.ParseInt(m[1], 10, 64)
+		shareUntil = cacheReadExpiry(resp.Header, shareUntil)
 		gotEnd, _ := strconv.ParseInt(m[2], 10, 64)
 		total, _ := strconv.ParseInt(m[3], 10, 64)
 		wantEnd := min(end, total-1)
@@ -927,15 +933,16 @@ func (c *OriginalCache) fetchJob(j *blockJob) {
 			isMeta := j.metadata
 			c.mu.Unlock()
 			finalEntry = &cacheEntry{
-				key:      j.key,
-				sourceID: j.source.key,
-				index:    j.index,
-				metadata: isMeta,
-				total:    meta.total,
-				ctype:    meta.ctype,
-				etag:     meta.etag,
-				modified: meta.modified,
-				body:     collected,
+				shareUntil: shareUntil,
+				key:        j.key,
+				sourceID:   j.source.key,
+				index:      j.index,
+				metadata:   isMeta,
+				total:      meta.total,
+				ctype:      meta.ctype,
+				etag:       meta.etag,
+				modified:   meta.modified,
+				body:       collected,
 			}
 			return
 		}

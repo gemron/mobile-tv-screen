@@ -150,6 +150,7 @@ func newServerHandler(cache *OriginalCache, segCache *SegmentCache, streamClient
 		segCache.Clear()
 		writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 	}))
+	mux.HandleFunc("GET /cache/range", auth(cache.serveCachedRange))
 	mux.HandleFunc("GET /proxy/segment", auth(func(w http.ResponseWriter, r *http.Request) {
 		rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
 		parsed, err := url.Parse(rawURL)
@@ -312,7 +313,7 @@ func main() {
 		_ = srv.Shutdown(shutdownCtx)
 	}()
 
-	ready, _ := json.Marshal(map[string]any{"port": port, "pid": os.Getpid(), "version": "1.0.0"})
+	ready, _ := json.Marshal(map[string]any{"port": port, "pid": os.Getpid(), "version": "1.0.0", "passiveReads": true})
 	_, _ = os.Stdout.Write(append(ready, '\n'))
 	_ = srv.Serve(ln)
 }

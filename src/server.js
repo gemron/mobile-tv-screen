@@ -247,6 +247,7 @@ async function createAppServer(options = {}) {
       logs: castState.getLogs(),
       history: castState.getHistory(),
       mediaCache: proxyRouter.mediaCache.stats(),
+      playbackTasks: proxyRouter.cacheCenter.stats(),
       originalCache: proxyRouter.originalCache.stats(),
       remuxBuffer: proxyRouter.remuxBufferStats(),
     };
@@ -482,7 +483,7 @@ async function createAppServer(options = {}) {
   // Forward CastStateService events to WebSocket clients
   const onStateChange = (snap) => {
     subtitles.reset(['IDLE', 'STOPPED'].includes(snap.status) ? null : snap.sessionId);
-    proxyRouter.originalCache.setMedia(snap.url, snap.status);
+    proxyRouter.cacheCenter.setMedia(snap);
     proxyRouter.mediaTracks.setState(snap);
     proxyRouter.stopStaleSubtitleBurns(snap);
     broadcastWs({ type: 'state', data: snap });
@@ -491,7 +492,10 @@ async function createAppServer(options = {}) {
     const buffer = proxyRouter.originalCache.stats();
     broadcastWs({ type: 'progress', data: { ...prog, originalBuffer: buffer.active ? { active: true, profile: buffer.profile, highBitrate: buffer.highBitrate, bytes: buffer.bytes, maxBytes: buffer.maxBytes, aheadBytes: buffer.aheadBytes, targetSeconds: buffer.targetSeconds, contiguousAheadBytes: buffer.contiguousAheadBytes, historyBytes: buffer.historyBytes, estimatedAheadSeconds: buffer.estimatedAheadSeconds } : { active: false }, remuxBuffer: proxyRouter.remuxBufferStats() } });
   };
-  const onCommand = (cmd) => broadcastWs({ type: 'command', data: cmd }, 'tv');
+  const onCommand = (cmd) => {
+    if (cmd.type === 'seek') proxyRouter.cacheCenter.scheduler.seek();
+    broadcastWs({ type: 'command', data: cmd }, 'tv');
+  };
   const onLog = (entry) => broadcastWs({ type: 'log', data: entry });
   const onProtoStatus = (protos) => broadcastWs({ type: 'protocols', data: protos });
 
@@ -543,7 +547,8 @@ async function createAppServer(options = {}) {
         const data = msg.data || {}, snapshot = castState.getSnapshot();
         if (snapshot.output) return;
         if (clients.get(ws)?.role === 'tv' && data.sessionId === snapshot.sessionId && snapshot.url && snapshot.mediaType === 'video') {
-          proxyRouter.originalCache.setPlaybackInfo({ width: data.videoWidth, height: data.videoHeight, duration: Number.isFinite(data.duration) && data.duration > 0 ? data.duration : snapshot.duration }, snapshot.url);
+          proxyRouter.cacheCenter.scheduler.telemetry(data, snapshot.status === 'PAUSED');
+          proxyRouter.cacheCenter.setPlaybackInfo({ width: data.videoWidth, height: data.videoHeight, duration: Number.isFinite(data.duration) && data.duration > 0 ? data.duration : snapshot.duration }, snapshot.url);
         }
         castState.syncFromPlayer(data);
         return;
@@ -627,8 +632,7 @@ async function createAppServer(options = {}) {
       proxyRouter.closeRemuxBuffers();
       await libraryRouter.library.close();
       await proxyRouter.adFilter.close();
-      proxyRouter.mediaCache.clear();
-      proxyRouter.originalCache.close();
+      proxyRouter.cacheCenter.close();
       proxyRouter.mediaTracks.close();
       castState.off('stateChange', onStateChange);
       castState.off('progress', onProgress);

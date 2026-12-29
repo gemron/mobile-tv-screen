@@ -28,7 +28,9 @@ const { GoProxySidecar } = require('../src/services/goProxySidecar');
     assert.ok(sidecar.available(), 'Go sidecar binary must exist in build/tools');
     const ready = await sidecar.start();
     assert.equal(ready, true, 'Go sidecar failed to start');
+    assert.equal(sidecar.pollTimer, null, 'idle window helper does not need media stats');
     sidecar.setMedia(targetUrl, 'PLAYING');
+    assert.ok(sidecar.pollTimer);
     sidecar.setPlaybackInfo({ width: 3840, height: 2160, duration: 600 }, targetUrl);
 
     const readAll = stream => new Promise((resolve, reject) => {
@@ -57,6 +59,17 @@ const { GoProxySidecar } = require('../src/services/goProxySidecar');
     assert.equal(st.profile, '4K');
     assert.equal(st.active, true);
     assert.ok(st.hits >= 1);
+    const signal = new AbortController().signal;
+    const probe = await sidecar.readCached(targetUrl, 's1', 'bytes=98300-98310', signal);
+    assert.equal(probe.status, 206);
+    assert.equal(probe.headers['content-range'], 'bytes 98300-98310/' + payload.length);
+    assert.deepEqual(await readAll(probe.stream), payload.subarray(98300, 98311));
+    assert.equal(await sidecar.readCached(targetUrl, 's2', 'bytes=0-2047', signal), null);
+    assert.equal(await sidecar.readCached(targetUrl + '?other', 's1', 'bytes=0-2047', signal), null);
+    assert.equal(await sidecar.readCached(targetUrl, 's1', 'bytes=0-', signal), null);
+    await sidecar.refreshStats();
+    assert.equal(sidecar.stats().readOffset, st.readOffset, 'probe must not move the playback window');
+    assert.equal(block0Hits, 1, 'read-only misses cannot fetch from the origin');
 
     // Verify Go HLS segment cache + concurrent read-ahead prefetching
     const segHits = new Map();
@@ -72,8 +85,19 @@ const { GoProxySidecar } = require('../src/services/goProxySidecar');
       const m3u8 = '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\n0.ts\n#EXTINF:6,\n1.ts\n#EXTINF:6,\n2.ts\n#EXTINF:6,\n3.ts\n#EXT-X-ENDLIST\n';
       const regOk = await sidecar.registerPlaylist(m3u8, `${hlsBase}/index.m3u8`, 'hls-test', { 'user-agent': 'MobileTV-Test' });
       assert.equal(regOk, true);
+      const zero = hlsBase + '/0.ts';
+      assert.equal(await sidecar.readCached(zero, 'hls-test', '', signal), null);
+      const browser = await sidecar.openSegment(zero, {}, 'hls-test', { clientPrefetch: true }, signal);
+      assert.deepEqual(await readAll(browser.stream), segPayload);
+      const peek = await sidecar.readCached(zero, 'hls-test', '', signal);
+      assert.deepEqual(await readAll(peek.stream), segPayload);
+      assert.equal(await sidecar.readCached(zero, 'other-scope', '', signal), null);
+      await new Promise(r => setTimeout(r, 100));
+      assert.deepEqual([...segHits], [['/0.ts', 1]], 'browser and probe must not start native lookahead');
       const s0 = await sidecar.openSegment(`${hlsBase}/0.ts`, { 'user-agent': 'MobileTV-Test' }, 'hls-test', {}, new AbortController().signal);
       assert.equal(s0.status, 200);
+      assert.equal(s0.headers['x-media-cache'], 'HIT');
+      assert.equal(segHits.get('/0.ts'), 1, 'native playback uses the browser fill');
       assert.equal(s0.headers['x-media-proxy'], 'go-sidecar');
       assert.deepEqual(await readAll(s0.stream), segPayload);
       // Give Go goroutines a brief moment to concurrently prefetch 1.ts..3.ts
@@ -106,6 +130,8 @@ const { GoProxySidecar } = require('../src/services/goProxySidecar');
     assert.notEqual(sidecar.child, previous);
     assert.ok(sidecar.isReady());
     assert.equal((await sidecar.control('GET', '/stats/all')).status, 200);
+    sidecar.setMedia('', 'STOPPED');
+    assert.equal(sidecar.pollTimer, null, 'stop releases the periodic stats task');
     console.log('PASS: Node -> Go sidecar Range + HLS, adaptive caching and restart after unexpected exit');
   } finally {
     sidecar.close();

@@ -606,7 +606,7 @@ func (s *SegmentCache) runPrefetch(ctx context.Context, fill *segFill, rawURL st
 	}
 	outHdrs := buildSegmentHeaders(resp, int64(len(data)))
 	s.mu.Lock()
-	if !s.closed && s.eligibleLocked(fill.key) {
+	if !s.closed && s.fills[fill.key] == fill && s.eligibleLocked(fill.key) {
 		stored = s.storeEntryLocked(fill.key, data, outHdrs, lifetime)
 	}
 	s.mu.Unlock()
@@ -614,6 +614,15 @@ func (s *SegmentCache) runPrefetch(ctx context.Context, fill *segFill, rawURL st
 
 func (s *SegmentCache) ServeSegment(w http.ResponseWriter, r *http.Request, rawURL string, reqHeaders http.Header, scope string) {
 	key := segKey(rawURL, scope)
+	// Browser lookahead can populate the shared cache, but only native
+	// playback advances the server's prefetch window. Probes only observe.
+	mode := r.URL.Query().Get("passive")
+	readOnly := mode == "only"
+	advance := func() {
+		if mode == "" {
+			s.triggerPrefetch(key)
+		}
+	}
 	hasRange := r.Header.Get("Range") != "" || r.Header.Get("If-Range") != ""
 
 	s.mu.Lock()
@@ -624,14 +633,16 @@ func (s *SegmentCache) ServeSegment(w http.ResponseWriter, r *http.Request, rawU
 	var ownFill *segFill
 	if eligible {
 		if e, ok := s.entries[key]; ok {
-			s.seq++
-			e.seq = s.seq
-			s.hits++
+			if !readOnly {
+				s.seq++
+				e.seq = s.seq
+				s.hits++
+			}
 			cached = e
 		} else if existing, ok := s.fills[key]; ok {
 			s.coalesced++
 			waitFill = existing
-		} else {
+		} else if !readOnly {
 			s.misses++
 			if len(s.fills) < s.maxFills && s.maxEntryBytes > 0 {
 				_, cancel := context.WithCancel(context.Background())
@@ -657,7 +668,7 @@ func (s *SegmentCache) ServeSegment(w http.ResponseWriter, r *http.Request, rawU
 		w.Header().Set("X-Media-Proxy", "go-sidecar")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(cached.body)
-		s.triggerPrefetch(key)
+		advance()
 		return
 	}
 
@@ -677,7 +688,7 @@ func (s *SegmentCache) ServeSegment(w http.ResponseWriter, r *http.Request, rawU
 				w.Header().Set("X-Media-Proxy", "go-sidecar")
 				w.WriteHeader(http.StatusOK)
 				_, _ = w.Write(entry.body)
-				s.triggerPrefetch(key)
+				advance()
 				return
 			}
 			// Fill did not produce a cacheable entry (e.g. private, too large, or failed); fall through to direct fetch.
@@ -686,6 +697,10 @@ func (s *SegmentCache) ServeSegment(w http.ResponseWriter, r *http.Request, rawU
 		}
 	}
 
+	if readOnly {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	var storedEntry *segEntry
 	var fillErr error
 	defer func() {
@@ -833,7 +848,7 @@ func (s *SegmentCache) ServeSegment(w http.ResponseWriter, r *http.Request, rawU
 		if ok, lifetime := s.shouldStore(resp, int64(len(body))); ok {
 			storeHdrs := buildSegmentHeaders(resp, int64(len(body)))
 			s.mu.Lock()
-			if !s.closed && s.eligibleLocked(key) {
+			if !s.closed && s.fills[key] == ownFill && s.eligibleLocked(key) {
 				cp := make([]byte, len(body))
 				copy(cp, body)
 				storedEntry = s.storeEntryLocked(key, cp, storeHdrs, lifetime)
@@ -845,7 +860,7 @@ func (s *SegmentCache) ServeSegment(w http.ResponseWriter, r *http.Request, rawU
 	// Following a no-store, oversized or failed segment, speculative downloads
 	// could be discarded and fetched a second time on the playback path.
 	if storedEntry != nil {
-		s.triggerPrefetch(key)
+		advance()
 	}
 }
 

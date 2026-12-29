@@ -3,7 +3,6 @@ const { spawn } = require('child_process');
 const { pipeline, Transform } = require('stream');
 const { randomBytes } = require('crypto');
 const { OriginalRangeCache } = require('./originalRangeCache');
-const { OriginalHttpPool } = require('./originalHttpPool');
 const { parseSubtitle } = require('./subtitleFormat');
 const { readMatroskaSubtitles } = require('./matroskaSubtitles');
 const textCodecs = new Set(['subrip', 'srt', 'ass', 'ssa', 'mov_text', 'webvtt', 'text', 'hdmv_text_subtitle']);
@@ -40,20 +39,30 @@ function childOutput(executable, args, { signal, maxBytes = 128 * 1024, input } 
 }
 
 class MediaTracks {
-  constructor({ resolveSource, open, snapshot }) { this.resolveSource = resolveSource; this.open = open; this.snapshot = snapshot; this.cache = new Map(); this.controllers = new Set(); }
+  constructor({ center, resolveSource, open, snapshot }) {
+    this.center = center;
+    this.resolveSource = resolveSource;
+    this.open = open;
+    this.snapshot = snapshot;
+    this.cache = new Map();
+    this.frames = new Map();
+  }
   current(sessionId) { const state = this.snapshot(); if (!state.url || ['IDLE', 'STOPPED'].includes(state.status) || Number(sessionId) !== state.sessionId) throw failure('播放已切换，请重新读取音轨和字幕', 409); return state; }
   async input(state, signal, work, { budget = 96 * 1024 * 1024, probe = false, preview = false } = {}) {
     const source = this.resolveSource(state);
     // HLS already has a credential-scoped local proxy and segment cache.
-    if (source.playlist) return work(source.url);
+    if (source.playlist) {
+      const marker = preview ? 'X-MobileTV-Preview' : 'X-MobileTV-Probe';
+      return work(source.url, ['-headers', marker + ': 1\r\n', '-http_multiple', '0']);
+    }
     const quark = isQuarkOriginal(source.url);
-    const pool = new OriginalHttpPool({ fallback: this.open });
+    const pool = this.center.reader(source, this.open);
     let directBytes = 0;
     const cache = new OriginalRangeCache({
       open: async (...args) => { if (cache.receivedBytes + directBytes > budget) throw failure('轨道读取超过本次流量上限', 413); return pool.open(...args); },
       maxBytes: 16 * 1024 * 1024,
-      concurrency: preview ? 1 : probe ? (quark ? 8 : 4) : (quark ? 64 : 16),
-      ahead: preview ? 0 : probe ? (quark ? 4 : 2) : (quark ? 48 : 16),
+      concurrency: preview ? 1 : probe ? (quark ? 6 : 4) : 6,
+      ahead: preview ? 0 : probe ? (quark ? 4 : 2) : 8,
       ...(preview ? { maxRetries: 0 } : {}),
     });
     let rangeSupported = true;
@@ -83,7 +92,7 @@ class MediaTracks {
         const headers = { ...source.headers };
         for (const name of Object.keys(headers)) if (/^(range|if-range)$/i.test(name)) delete headers[name];
         if (req.headers.range) headers.Range = req.headers.range;
-        const { upRes } = await this.open(source.url, headers, 5, combined);
+        const { upRes } = await pool.open(source.url, headers, 5, combined);
         if (res.destroyed) { upRes.destroy(); return; }
         const pass = { 'Content-Type': upRes.headers['content-type'] || 'application/octet-stream' };
         if (upRes.headers['content-length']) pass['Content-Length'] = upRes.headers['content-length'];
@@ -102,15 +111,18 @@ class MediaTracks {
     });
     const stop = () => { cache.close(); pool.close(); server.closeAllConnections(); };
     signal.addEventListener('abort', stop, { once: true });
-    try { await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); return await work('http://127.0.0.1:' + server.address().port + token); }
+    try { await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); }); return await work('http://127.0.0.1:' + server.address().port + token, []); }
     finally { signal.removeEventListener('abort', stop); stop(); await new Promise(resolve => server.close(resolve)); }
   }
-  async operation(sessionId, signal, work) {
-    if (this.controllers.size >= 3) throw failure('正在读取其他轨道，请稍后重试', 429);
-    const state = this.current(sessionId), controller = new AbortController(); this.controllers.add(controller);
-    const bounded = AbortSignal.any([controller.signal, ...(signal ? [signal] : []), AbortSignal.timeout(45000)]);
-    try { const result = await work(state, bounded); this.current(sessionId); return result; }
-    finally { this.controllers.delete(controller); }
+  async operation(kind, key, sessionId, signal, work) {
+    const deadline = AbortSignal.timeout(kind === 'preview' ? 7000 : 45000);
+    const bounded = signal ? AbortSignal.any([signal, deadline]) : deadline;
+    return this.center.scheduler.run(kind, sessionId + ':' + key, bounded, async shared => {
+      const result = await work(this.current(sessionId), shared);
+      shared.throwIfAborted();
+      this.current(sessionId);
+      return result;
+    });
   }
   async preview(sessionId, position, signal) {
     const state = this.current(sessionId);
@@ -121,38 +133,30 @@ class MediaTracks {
     const end = Number(state.duration || state.metadata?.duration);
     const at = Math.min(position, end > 0 ? Math.max(0, end - 0.08) : position);
     const key = state.sessionId + ':' + at.toFixed(3);
-    this.frames ??= new Map();
     if (this.frames.has(key)) return this.frames.get(key);
-    if (this.frameJob && !this.frameJob.aborted) throw failure('正在读取预览', 429);
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(7000)]);
-    this.frameJob = deadline;
-    try {
-      const jpeg = await this.operation(sessionId, deadline, (current, bounded) =>
-        this.input(current, bounded, input => childOutput('ffmpeg', [
+    return this.operation('preview', key, sessionId, signal, async (current, bounded) => {
+      const jpeg = await this.input(current, bounded, (input, options) => childOutput('ffmpeg', [
           '-hide_banner', '-loglevel', 'error', '-nostdin', '-threads', '2', '-filter_threads', '1',
           '-protocol_whitelist', 'http,https,tcp,tls,crypto', '-rw_timeout', '4000000',
           '-analyzeduration', '750000', '-probesize', '524288',
-          ...(new URL(input).searchParams.get('hls') === '1'
-            ? ['-headers', 'X-MobileTV-Preview: 1\r\n', '-http_multiple', '0'] : []),
+          ...options,
           '-ss', at.toFixed(3), '-i', input, '-map', '0:V:0', '-an', '-sn', '-dn',
           // Fit the display aspect ratio even on system FFmpeg builds without reset_sar.
           '-vf', "scale='max(2,trunc(min(320,180*dar)/2)*2)':'max(2,trunc(min(180,320/dar)/2)*2)'",
           '-frames:v', '1', '-threads', '1', '-c:v', 'mjpeg', '-q:v', '5', '-f', 'image2pipe', 'pipe:1',
-        ], { signal: bounded, maxBytes: 192 * 1024 }), { preview: true, budget: 12 * 1024 * 1024 }));
-      deadline.throwIfAborted();
+        ], { signal: bounded, maxBytes: 192 * 1024 }), { preview: true, budget: 12 * 1024 * 1024 });
+      bounded.throwIfAborted();
       if (jpeg.length < 4 || jpeg[0] !== 255 || jpeg[1] !== 216) throw failure('没有可用的预览帧', 404);
       if (this.frames.size >= 48) this.frames.delete(this.frames.keys().next().value);
       this.frames.set(key, jpeg);
       return jpeg;
-    } finally {
-      if (this.frameJob === deadline) this.frameJob = null;
-    }
+    });
   }
   async list(sessionId, signal) {
     const state = this.current(sessionId), key = state.sessionId + ':' + state.url;
     if (this.cache.has(key)) return this.cache.get(key);
-    return this.operation(sessionId, signal, async (state, bounded) => {
-      const bytes = await this.input(state, bounded, input => childOutput('ffprobe', ['-v', 'error', '-nofind_stream_info', '-rw_timeout', '10000000', '-show_entries', 'format=duration:stream=index,codec_type,codec_name,channels,width,height,duration:stream_tags=language,title,handler_name:stream_disposition=default,forced', '-of', 'json', input], { signal: bounded, maxBytes: 1024 * 1024 }), { probe: true });
+    return this.operation('tracks', key, sessionId, signal, async (state, bounded) => {
+      const bytes = await this.input(state, bounded, (input, options) => childOutput('ffprobe', ['-v', 'error', ...options, '-nofind_stream_info', '-rw_timeout', '10000000', '-show_entries', 'format=duration:stream=index,codec_type,codec_name,channels,width,height,duration:stream_tags=language,title,handler_name:stream_disposition=default,forced', '-of', 'json', input], { signal: bounded, maxBytes: 1024 * 1024 }), { probe: true });
       let data; try { data = JSON.parse(bytes); } catch { throw failure('媒体轨道数据无效', 502); }
       const streams = (data.streams || []).filter(s => ['video', 'audio', 'subtitle'].includes(s.codec_type)).slice(0, 64);
       const track = s => ({ index: Number(s.index), codec: String(s.codec_name || ''), language: String(s.tags?.language || 'und').slice(0, 30), title: String(s.tags?.title || '').slice(0, 200), channels: Number(s.channels) || 0, ...(Number(s.width) > 0 && Number(s.height) > 0 ? { width: Number(s.width), height: Number(s.height) } : {}), default: Boolean(s.disposition?.default), forced: Boolean(s.disposition?.forced) });
@@ -161,6 +165,7 @@ class MediaTracks {
       const duration = Number(data.format?.duration) || Math.max(0, ...streams.filter(s => ['video', 'audio'].includes(s.codec_type)).map(s => Number(s.duration) || 0));
       const primaryVideo = streams.find(s => s.codec_type === 'video' && Number(s.width) > 0 && Number(s.height) > 0);
       const result = { sessionId: state.sessionId, duration: Number.isFinite(duration) && duration > 0 && duration <= 604800 ? duration : 0, ...(primaryVideo ? { video: { width: Number(primaryVideo.width), height: Number(primaryVideo.height) } } : {}), audio: streams.filter(s => s.codec_type === 'audio').map(track), subtitles: streams.filter(s => s.codec_type === 'subtitle').map(s => ({ ...track(s), kind: textCodecs.has(s.codec_name) ? 'text' : imageCodecs.has(s.codec_name) ? 'image' : 'unsupported' })) };
+      bounded.throwIfAborted();
       this.cache.set(key, result); while (this.cache.size > 8) this.cache.delete(this.cache.keys().next().value); return result;
     });
   }
@@ -182,13 +187,13 @@ class MediaTracks {
     if (selected.kind !== 'text') throw failure('此轨道是图像字幕，需要启用图像字幕兼容播放', 422);
     const clamped = Math.max(0, Math.min(604800, Number(position) || 0));
     const from = Math.max(0, exact ? Math.floor(clamped) : Math.floor(clamped / 20) * 20);
-    return this.operation(sessionId, signal, async (state, bounded) => {
-      const source = this.resolveSource(state), indexed = source.playlist ? null : await readMatroskaSubtitles(source, this.open, bounded, { index: selected.index, from, duration: 180 });
+    return this.operation('subtitle', selected.index + ':' + from, sessionId, signal, async (state, bounded) => {
+      const source = this.resolveSource(state), indexed = source.playlist ? null : await readMatroskaSubtitles({ ...source, center: this.center }, this.open, bounded, { index: selected.index, from, duration: 180 });
       if (indexed !== null) return { sessionId: state.sessionId, name: selected.title || selected.language + ' · 内置字幕', cues: indexed.cues, from, to: indexed.to };
       // Unindexed containers still work, but only demux a short window. Reading
       // three minutes of interleaved high-bitrate video exhausted the old budget.
       const duration = 40;
-      const output = await this.input(state, bounded, input => childOutput('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-rw_timeout', '10000000', '-copyts', ...(from > 0 ? ['-ss', String(from)] : []), '-t', String(duration), '-i', input, '-map', '0:' + selected.index, '-c:s', 'webvtt', '-to', String(from + duration), '-f', 'webvtt', 'pipe:1'], { signal: bounded, maxBytes: 4 * 1024 * 1024 }));
+      const output = await this.input(state, bounded, (input, options) => childOutput('ffmpeg', ['-hide_banner', '-loglevel', 'error', ...options, '-rw_timeout', '10000000', '-copyts', ...(from > 0 ? ['-ss', String(from)] : []), '-t', String(duration), '-i', input, '-map', '0:' + selected.index, '-c:s', 'webvtt', '-to', String(from + duration), '-f', 'webvtt', 'pipe:1'], { signal: bounded, maxBytes: 4 * 1024 * 1024 }));
       const raw = output.toString('utf8');
       let cues = [];
       if (raw.trim() !== 'WEBVTT') {
@@ -198,12 +203,19 @@ class MediaTracks {
       return { sessionId: state.sessionId, name: selected.title || selected.language + ' · 内置字幕', cues, from, to: from + duration };
     });
   }
-  reset() {
-    for (const controller of this.controllers) controller.abort();
-    this.frames?.clear();
-    this.frameJob = null;
+  setState(state) {
+    const id = ['IDLE', 'STOPPED'].includes(state.status) ? null : state.sessionId;
+    if (id !== this.sessionId || this.url !== state.url) {
+      this.frames.clear();
+      this.cache.clear();
+      this.sessionId = id;
+      this.url = state.url;
+    }
   }
-  setState(state) { if (this.sessionId !== state.sessionId) { this.reset(); this.sessionId = state.sessionId; } }
-  close() { this.reset(); this.cache.clear(); }
+  close() {
+    this.center.scheduler.reset();
+    this.frames.clear();
+    this.cache.clear();
+  }
 }
 module.exports = { MediaTracks, childOutput };

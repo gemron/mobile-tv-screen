@@ -2,6 +2,15 @@ const { createHash } = require('crypto');
 const { Readable } = require('stream');
 const { setTimeout: delay } = require('timers/promises');
 const MIB = 1024 * 1024;
+const sourceKey = (url, scope) => createHash('sha256').update(JSON.stringify([url, scope])).digest('hex');
+
+function shareExpiry(headers, until) {
+  const cc = headers['cache-control'] || '';
+  if (/(?:^|,)\s*(?:no-store|private|no-cache)\b/i.test(cc) || headers['set-cookie'] ||
+      /(?:^|,)\s*\*\s*(?:,|$)/.test(headers.vary || '')) return 0;
+  const age = cc.match(/(?:^|,)\s*(?:s-maxage|max-age)\s*=\s*"?(\d+)/i);
+  return age ? Math.min(until, Date.now() + Number(age[1]) * 1000) : until;
+}
 const BUFFER_PROFILES = [
   { edge: 6400, label: '8K', max: 512, minAhead: 128, maxAhead: 384, seconds: 180 },
   { edge: 3200, label: '4K', max: 512, minAhead: 96, maxAhead: 384, seconds: 180 },
@@ -105,7 +114,7 @@ class OriginalRangeCache {
   }
 
   source(url, headers, scope) {
-    const key = createHash('sha256').update(JSON.stringify([url, scope])).digest('hex');
+    const key = sourceKey(url, scope);
     let source = this.sources.get(key);
     if (!source) {
       // Playback has one active read-ahead window, even with several viewers.
@@ -216,10 +225,45 @@ class OriginalRangeCache {
     }
   }
 
+  // Only observe completed blocks or already running downloads. In particular
+  // this path must not create a source or change the playback window or LRU.
+  async peek(url, scope, range, signal) {
+    const match = /^bytes=(\d+)-(\d+)$/i.exec(range);
+    if (!match || !this.sources.size) return null;
+    const start = Number(match[1]), limit = Number(match[2]);
+    if (!Number.isSafeInteger(limit) || limit < start || limit - start >= 4 * MIB) return null;
+    const id = sourceKey(url, scope), source = this.sources.get(id);
+    if (!source) return null;
+    const chunks = [];
+    let first, waitSignal, end = limit;
+    for (let off = start; off <= end;) {
+      const key = id + ':' + Math.floor(off / this.blockBytes);
+      const job = this.jobs.get(key);
+      if (!this.entries.has(key) && job?.running && !job.cancelled) {
+        waitSignal ||= signal ? AbortSignal.any([signal, AbortSignal.timeout(800)]) : AbortSignal.timeout(800);
+        await abortable(job.promise, waitSignal).catch(() => {});
+      }
+      const entry = this.entries.get(key);
+      if (signal?.aborted || source !== this.sources.get(id) || !entry || !(entry.shareUntil > Date.now()) || off >= entry.total) return null;
+      first ||= entry;
+      if (entry.total !== first.total || entry.etag !== first.etag || entry.modified !== first.modified) return null;
+      end = Math.min(end, first.total - 1);
+      const from = off % this.blockBytes, n = Math.min(end - off + 1, this.blockBytes - from);
+      if (entry.body.length < from + n) return null;
+      chunks.push(entry.body.subarray(from, from + n));
+      off += n;
+    }
+    const headers = { 'content-type': first.type, 'accept-ranges': 'bytes', 'content-length': String(end - start + 1),
+      'content-range': `bytes ${start}-${end}/${first.total}` };
+    if (first.etag) headers.etag = first.etag;
+    if (first.modified) headers['last-modified'] = first.modified;
+    return Object.assign(Readable.from(chunks, { objectMode: false }), { statusCode: 206, headers });
+  }
+
   async fetch(job) {
     const { source, index, controller } = job;
     const start = index * this.blockBytes, end = start + this.blockBytes - 1;
-    let length=0,metadata;
+    let length=0,metadata,shareUntil=Date.now()+120000;
     for(let attempt=0;;attempt++){
       controller.signal.throwIfAborted();job.attempt=attempt;
       const bounded=AbortSignal.any([controller.signal,AbortSignal.timeout(this.blockTimeoutMs)]),headers={...source.headers};let upRes;
@@ -241,6 +285,7 @@ class OriginalRangeCache {
       if (upRes.statusCode !== 206 || !match || !Number.isSafeInteger(total) || total <= start+length || Number(match[1]) !== start+length || Number(match[2]) !== Math.min(end, total - 1) || (source.total && source.total !== total) || metadata?.etag&&upRes.headers.etag&&metadata.etag!==upRes.headers.etag) throw Object.assign(new Error('Invalid original-file range response'),{retryable:false});
       source.total = total;
       this.updateProfile();
+      shareUntil = shareExpiry(upRes.headers, shareUntil);
       metadata ||= { total, type: upRes.headers['content-type'] || 'video/mp4', etag: upRes.headers.etag, modified: upRes.headers['last-modified'] };
       job.headerResolve(metadata);
       // Overlap the following reads with this block's transfer, not its completion.
@@ -262,7 +307,7 @@ class OriginalRangeCache {
       }
       if (upRes.destroyed && !upRes.closed) await new Promise(resolve => upRes.once('close', resolve));
       if (length !== expected || job.cancelled || controller.signal.aborted) throw new Error('Incomplete original-file range');
-      const entry = { ...metadata, sourceKey: source.key, index, metadata: Boolean(job.metadata), body: Buffer.concat(chunks, length) };
+      const entry = { ...metadata, shareUntil, sourceKey: source.key, index, metadata: Boolean(job.metadata), body: Buffer.concat(chunks, length) };
       this.downloadedBytes += length;
       source.failed.delete(index);
       const useful=job.demand||this.window===source&&index>=source.anchor&&index<=source.anchor+this.ahead;

@@ -21,7 +21,11 @@ async function run() {
     fs.writeFileSync(manifest, fs.readFileSync(manifest, 'utf8').replaceAll('.ts', '.ts?signature=fixture'));
     if (process.env.MOBILETV_TEST_TOOLS) process.env.PATH = process.env.MOBILETV_TEST_TOOLS + path.delimiter + process.env.PATH;
     receiver = await createAppServer({ port: 0, enableDlna: false, enableAirplay: false, enableTvbox: false, enableBilibiliCast: false });
-    receiver.app.use('/fixture', require('express').static(dir));
+    let downloads = 0;
+    receiver.app.use('/fixture', (req, res, next) => {
+      if (req.path.endsWith('.ts')) downloads++;
+      next();
+    }, require('express').static(dir, { maxAge: 60000 }));
     const base = 'http://127.0.0.1:' + receiver.port;
     const play = (file, isLive = false) => cast.setMedia({
       protocol: 'Library', mediaType: 'video', url: base + '/fixture/' + file,
@@ -33,6 +37,19 @@ async function run() {
     const hls = play('movie.m3u8');
     assert.equal((await frame(live, 2)).status, 409);
     assert.equal((await frame(hls, -1)).status, 400);
+    const playlist = await fetch(base + '/api/proxy?hls=1&url=' + encodeURIComponent(base + '/fixture/movie.m3u8'));
+    const urls = (await playlist.text()).split('\n').filter(line => line.startsWith('/api/proxy'));
+    assert.ok(urls.length >= 3);
+    for (const url of urls) {
+      const segment = await fetch(base + url, { headers: { 'X-MobileTV-Prefetch': 'client' } });
+      assert.equal(segment.status, 200);
+      await segment.arrayBuffer();
+    }
+    assert.equal(downloads, urls.length);
+    const concurrent = await Promise.all([frame(hls, 1.25), frame(hls, 1.25)]);
+    for (const res of concurrent) assert.equal(res.status, 200);
+    const [a, b] = await Promise.all(concurrent.map(async r => Buffer.from(await r.arrayBuffer())));
+    assert.deepEqual(a, b);
     for (const t of [1, 5, 7.9]) {
       const res = await frame(hls, t);
       assert.equal(res.status, 200, 'HLS preview at ' + t + 's, HTTP ' + res.status);
@@ -40,7 +57,13 @@ async function run() {
       const rgb = ffmpeg(['-i', 'pipe:0', '-vf', 'scale=1:1', '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1'], bytes);
       assert.ok(rgb[t < 4 ? 0 : 2] > 220, 'HLS frame ' + t + 's ' + [...rgb]);
     }
-    console.log('PASS: HLS frame colors, session, live and invalid input guards');
+    const tracks = await fetch(base + '/api/media/tracks?sessionId=' + hls);
+    assert.equal(tracks.status, 200, 'HLS track probe');
+    await tracks.json();
+    const stats = (await fetch(base + '/api/status').then(r => r.json())).playbackTasks;
+    assert.ok(stats.joined >= 1 && stats.reuse.segmentHits >= 4);
+    assert.equal(downloads, urls.length, 'FFmpeg thumbnails reuse browser HLS downloads');
+    console.log('PASS: shared HLS frames, real colors, session, live and invalid input guards');
     play('movie.mp4');
     browser = await browserDriver(path.join(dir, 'browser'));
     await browser.viewport(1280, 720);

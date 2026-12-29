@@ -6,10 +6,7 @@ const { setTimeout: delay } = require('timers/promises');
 const { spawn } = require('child_process');
 const express = require('express');
 const castState = require('./castState');
-const { SegmentCache } = require('./segmentCache');
-const { OriginalRangeCache } = require('./originalRangeCache');
-const { OriginalHttpPool } = require('./originalHttpPool');
-const { GoProxySidecar } = require('./goProxySidecar');
+const { MediaCacheCenter } = require('./mediaCacheCenter');
 const { MediaTracks } = require('./mediaTracks');
 const { mp4NeedsAudioSync } = require('./mp4Timeline');
 const { RemuxBuffer } = require('./remuxBuffer');
@@ -244,73 +241,19 @@ function isGoVodRangeEligible(address, range, state) {
 
 function createProxyRouter(options = {}) {
   const router = express.Router();
-  const cache = new SegmentCache(options.cache);
-  const originalPool = options.originalCache?.open ? null : new OriginalHttpPool({ fallback: openUpstreamStream, connectionsPerOrigin: 4 });
-  const originalCache = new OriginalRangeCache({ open: originalPool ? originalPool.open.bind(originalPool) : openUpstreamStream, adaptive: true, ...options.originalCache });
-  const goSidecar = options.goSidecar !== undefined
-    ? options.goSidecar
-    : (!options.originalCache?.open && process.env.MOBILETV_GO_PROXY !== '0' ? new GoProxySidecar() : null);
-  if (goSidecar && options.cache) {
-    goSidecar.configureSegments({
-      maxBytes: options.cache.maxBytes,
-      maxEntryBytes: options.cache.maxEntryBytes,
-      ttlMs: options.cache.ttlMs,
-      maxFills: options.cache.maxFills,
-      prefetchAhead: options.cache.prefetchAhead ?? 0,
-    });
-  }
-  if (goSidecar) {
-    const jsClear = cache.clear.bind(cache);
-    const jsStats = cache.stats.bind(cache);
-    cache.clear = () => { goSidecar.clearSegments(); return jsClear(); };
-    cache.stats = () => {
-      const js = jsStats();
-      if (!goSidecar.isReady()) return js;
-      const go = goSidecar.segmentStats();
-      if (!js.misses && !js.hits && !js.filling) return go;
-      const combined = { ...go, engine: 'go-sidecar+node' };
-      for (const key of ['bytes', 'maxBytes', 'entries', 'filling', 'hits', 'misses', 'coalesced']) {
-        combined[key] = (go[key] || 0) + js[key];
-      }
-      return combined;
-    };
-  }
-  router.mediaCache = cache;
-  if (originalPool || goSidecar) {
-    const close = originalCache.close.bind(originalCache);
-    const stats = originalCache.stats.bind(originalCache);
-    const setMedia = originalCache.setMedia.bind(originalCache);
-    const setPlaybackInfo = originalCache.setPlaybackInfo.bind(originalCache);
-    const clear = originalCache.clear.bind(originalCache);
-    originalCache.setMedia = (url, status) => { goSidecar?.setMedia(url, status); return setMedia(url, status); };
-    originalCache.setPlaybackInfo = (info, media) => {
-      const current = castState.getSnapshot();
-      if (current.url === media && (current.metadata?.isLive || /mpegurl|dash\+xml/i.test(current.metadata?.mimeType || ''))) return false;
-      if (/[?&]hls=1(?:&|$)|\.(?:m3u8?|mpd)(?:$|[?#&]|%3f)/i.test(media || '')) return false;
-      goSidecar?.setPlaybackInfo(info, media);
-      return setPlaybackInfo(info, media);
-    };
-    originalCache.clear = () => { goSidecar?.clear(); return clear(); };
-    originalCache.close = () => { goSidecar?.close(); close(); originalPool?.close(); };
-    originalCache.stats = () => {
-      const js = stats();
-      if (goSidecar?.isReady()) {
-        const go = goSidecar.stats();
-        if (go.active || !js.active) return go;
-      }
-      return originalPool ? { ...js, transport: originalPool.stats() } : js;
-    };
-  }
+  const center = router.cacheCenter = new MediaCacheCenter(options, openUpstreamStream, () => castState.getSnapshot());
+  const { segments: cache, ranges: originalCache, go: goSidecar } = center;
+  router.mediaCache = center.mediaCache;
+  router.originalCache = center.originalCache;
   router.goSidecar = goSidecar;
-  router.originalCache = originalCache;
   let tracksPort = 0;
-  const tracks = router.mediaTracks = new MediaTracks({ open: openUpstreamStream, snapshot: () => castState.getSnapshot(), resolveSource: state => {
+  const tracks = router.mediaTracks = new MediaTracks({ center, open: openUpstreamStream, snapshot: () => castState.getSnapshot(), resolveSource: state => {
     const base='http://127.0.0.1:'+tracksPort;
     let current=new URL(state.url,base),headers={},context='',referer='',playlist=false;
     for(let depth=0;depth<4&&current.origin===base&&['/api/proxy','/api/transcode'].includes(current.pathname);depth++){
       const target=current.searchParams.get('url');if(!target)break;
       playlist ||= current.searchParams.get('hls') === '1';
-      referer = current.searchParams.get('referer') || '';
+      referer = (current.searchParams.get('referer') || '').trim();
       context=current.searchParams.get('headerContext')||'';
       const scoped=context?mediaHeaders.get(context,target):{};
       if(!scoped)throw Object.assign(new Error('媒体凭据已过期，请重新选择影片'),{status:410});
@@ -321,7 +264,8 @@ function createProxyRouter(options = {}) {
     const params = new URLSearchParams({ url: current.href, hls: '1' });
     if (context) params.set('headerContext', context);
     if (referer) params.set('referer', referer);
-    return { url: playlist ? base + '/api/proxy?' + params : current.href, headers, playlist };
+    return { url: playlist ? base + '/api/proxy?' + params : current.href, headers, playlist,
+      scope: center.scope(referer, context), dynamic: mediaHeaders.hasPlaylistContext(context, current.href) };
   }});
   const trackTask = work => async(req,res)=>{
     tracksPort=req.socket.localPort;const controller=new AbortController(),abort=()=>{if(!res.writableEnded)controller.abort();};res.on('close',abort);
@@ -357,19 +301,21 @@ function createProxyRouter(options = {}) {
     }
     const stream = proxy ? source : new URL('/api/proxy?' + new URLSearchParams({ url: source.href }), base);
     stream.searchParams.set('seekRead', '1');
-    const bounded = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
-    const needsSync = await mp4NeedsAudioSync(async (start, length) => {
-      const response = await fetch(stream, { headers: { Range: `bytes=${start}-${start + length - 1}` }, signal: bounded, redirect: 'error' });
-      const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '');
-      if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) >= start + length ||
-          Number(response.headers.get('content-length')) !== Number(range[2]) - start + 1) {
-        await response.body?.cancel();
-        return { buffer: Buffer.alloc(0), total: 0 };
-      }
-      return { buffer: Buffer.from(await response.arrayBuffer()), total: Number(range[3]) };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(12000)]);
+    return center.scheduler.run('clock', state.sessionId, deadline, async bounded => {
+      const needsSync = await mp4NeedsAudioSync(async (start, length) => {
+        const response = await fetch(stream, { headers: { 'X-MobileTV-Probe': '1', Range: `bytes=${start}-${start + length - 1}` }, signal: bounded, redirect: 'error' });
+        const range = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(response.headers.get('content-range') || '');
+        if (response.status !== 206 || !range || Number(range[1]) !== start || Number(range[2]) >= start + length ||
+            Number(response.headers.get('content-length')) !== Number(range[2]) - start + 1) {
+          await response.body?.cancel();
+          return { buffer: Buffer.alloc(0), total: 0 };
+        }
+        return { buffer: Buffer.from(await response.arrayBuffer()), total: Number(range[3]) };
+      });
+      tracks.current(state.sessionId);
+      return { needsSync };
     });
-    tracks.current(state.sessionId);
-    return { needsSync };
   }));
   const remuxBuffers = new Set();
   router.stopStaleSubtitleBurns = snapshot => {
@@ -436,87 +382,42 @@ function createProxyRouter(options = {}) {
     req.once('aborted', cleanupUpstream);
     res.once('close', cleanupUpstream);
     if (clientClosed) return;
-    const cacheScope = explicitReferer + (headerContext ? '\n' + headerContext : '');
+    const cacheScope = center.scope(explicitReferer, headerContext);
     const cacheKey = cache.key(targetUrl, cacheScope);
-    const preview = req.headers['x-mobiletv-preview'] === '1';
+    const passive = req.headers['x-mobiletv-preview'] === '1' || req.headers['x-mobiletv-probe'] === '1';
     // mpv sends bytes=0- even for whole segments. Only normalize known finite
     // HLS segments, never seeks, conditional reads, live or byte-range playlists.
     const cacheable = req.method === 'GET' && !req.headers['if-range'] &&
       (!req.headers.range || /^bytes=0-$/i.test(req.headers.range)) && cache.eligible(cacheKey);
     if (cacheable) delete upstreamHeaders.Range;
-    const rangeRead = !preview && !cacheable && req.method === 'GET' && !req.headers['if-range'] &&
+    const rangeRead = !passive && !cacheable && req.method === 'GET' && !req.headers['if-range'] &&
       req.query.hls !== '1' && req.headers.range && !cache.eligible(cacheKey);
     const quarkEligible = rangeRead && originalCache.eligible(targetUrl, headerContext, req.headers.range);
     const goVodEligible = rangeRead && goSidecar?.available() && isGoVodRangeEligible(targetUrl, req.headers.range, castState.getSnapshot());
-    if (quarkEligible || goVodEligible) {
-      if (goSidecar?.available()) {
-        try {
-          const entry = await goSidecar.openRange(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, cacheScope, req.headers.range, controller.signal, { seekRead: req.query.seekRead === '1' });
-          if (clientClosed) { entry?.stream?.destroy(); return; }
-          if (entry && [206, 416].includes(entry.status)) {
-            res.status(entry.status).set(entry.headers);
-            pipeline(entry.stream, res, () => {});
-            return;
-          }
-          entry?.stream?.destroy();
-        } catch (err) {
-          if (clientClosed || err?.name === 'AbortError') return;
-          // Fall back cleanly if the sidecar fails or upstream does not support Range.
-        }
-      }
-      if (quarkEligible) {
-        try {
-          const entry = await originalCache.response(targetUrl, upstreamHeaders, cacheScope, req.headers.range, controller.signal, { seekRead: req.query.seekRead === '1' });
-          if (clientClosed) { entry?.stream?.destroy(); return; }
-          if (entry) {
-            res.status(entry.status).set(entry.headers);
-            if (entry.stream) pipeline(entry.stream, res, () => {});
-            else res.end(entry.body);
-            return;
-          }
-        } catch {
-          if (!clientClosed) res.status(502).json({ error: '原文件读取失败，请重试或重新选择节目' });
-          return;
-        }
-      }
-    }
-    // Dynamic request URLs differ from the stable playlist cache keys.
-    // Only the receiver can refresh these URLs immediately before fetching.
-    // The browser's VOD loader owns its own cancellable lookahead. Keep its
-    // completed segments in the local cache without starting another queue.
-    if (cacheable && !preview && req.headers['x-mobiletv-prefetch'] !== 'client' &&
-        !mediaHeaders.hasPlaylistContext(headerContext, targetUrl) && goSidecar?.available()) {
+    const dynamic = mediaHeaders.hasPlaylistContext(headerContext, targetUrl);
+    if (quarkEligible || goVodEligible || cacheable) {
+      const signal = controller.signal;
+      const common = { url: targetUrl, scope: cacheScope, headers: upstreamHeaders, signal };
+      const lookup = () => cacheable
+        ? center.segment({ ...common, key: cacheKey, dynamic, passive,
+            clientPrefetch: req.headers['x-mobiletv-prefetch'] === 'client' })
+        : center.playbackRange({ ...common, requestUrl: mediaHeaders.requestUrl(headerContext, targetUrl),
+            range: req.headers.range, seekRead: req.query.seekRead === '1', nodeEligible: quarkEligible });
+      let entry;
       try {
-        const entry = await goSidecar.openSegment(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, cacheScope, {}, controller.signal);
-        if (clientClosed) { entry?.stream?.destroy(); return; }
-        if (entry) {
-          res.status(entry.status).set(entry.headers);
-          pipeline(entry.stream, res, err => {
-            if (err && !res.destroyed) res.destroy(err);
-          });
-          return;
-        }
-      } catch (err) {
-        if (clientClosed || err?.name === 'AbortError') return;
-        // Fall back to in-process Node cache if sidecar fails to respond.
+        entry = await (passive ? lookup() : center.scheduler.playback(lookup));
+      } catch {
+        if (clientClosed) return;
+        if (!cacheable) return res.status(502).json({ error: '原文件读取失败，请重试或重新换源' });
       }
-    }
-    if (cacheable) {
-      let entry = cache.get(cacheKey);
-      let shared = false;
-      if (!entry) {
-        const pending = cache.pending(cacheKey);
-        if (pending) {
-          shared = true;
-          entry = await Promise.race([pending, new Promise(resolve => controller.signal.addEventListener('abort', () => resolve(null), { once: true }))]);
-        }
-      }
-      if (clientClosed) return;
-      if (entry) {
-        res.status(200).set(entry.headers).set('X-Media-Cache', shared ? 'COALESCED' : 'HIT').end(entry.body);
+      cacheFill = entry?.fill;
+      if (clientClosed) { entry?.stream?.destroy(); cacheFill?.cancel(); return; }
+      if (entry?.status) {
+        res.status(entry.status).set(entry.headers);
+        if (entry.stream) pipeline(entry.stream, res, () => {});
+        else res.end(entry.body);
         return;
       }
-      if (!preview) cacheFill = cache.begin(cacheKey);
     }
     // The player sees the local proxy URL, even when the upstream redirected.
     function sendRedirects(result) {
@@ -529,7 +430,16 @@ function createProxyRouter(options = {}) {
       if (reason) res.set('X-Media-Reason', encodeURIComponent(reason.toWellFormed()));
     }
     try {
-      opened = await traceRedirects(() => openUpstreamStream(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, 5, controller.signal));
+      if (passive && !cacheable && !req.headers['if-range'] && req.headers.range && req.query.hls !== '1') {
+        opened = await center.readRange({ url: targetUrl, scope: cacheScope, dynamic }, upstreamHeaders, controller.signal);
+        if (opened) opened.finalUrl = targetUrl;
+      }
+      if (!opened) {
+        const fetchSource = () => traceRedirects(() => openUpstreamStream(mediaHeaders.requestUrl(headerContext, targetUrl), upstreamHeaders, 5, controller.signal));
+        opened = await (passive
+          ? center.scheduler.open(fetchSource, controller.signal)
+          : center.scheduler.playback(fetchSource));
+      }
     } catch (err) {
       cacheFill?.cancel();
       if (!clientClosed && !res.destroyed && !res.headersSent) {
@@ -585,12 +495,11 @@ function createProxyRouter(options = {}) {
         const filtered = await adFilter.filter(bodyText, finalUrl);
         if (clientClosed || res.destroyed || res.headersSent) return;
         bodyText = filtered.content;
-        if (!preview) cache.registerPlaylist(bodyText, finalUrl, cacheScope);
-        if (!preview && !mediaHeaders.hasPlaylistContext(headerContext, finalUrl) && goSidecar?.available()) {
-          await goSidecar.registerPlaylist(bodyText, finalUrl, cacheScope, upstreamHeaders);
+        if (!passive && cacheScope === center.scope(explicitReferer, headerContext)) {
+          await center.registerPlaylist(bodyText, finalUrl, cacheScope, upstreamHeaders, mediaHeaders.hasPlaylistContext(headerContext, finalUrl));
           if (clientClosed || res.destroyed || res.headersSent) return;
         }
-        const rewritten = rewriteM3u8(bodyText, finalUrl, explicitReferer, headerContext, preview);
+        const rewritten = rewriteM3u8(bodyText, finalUrl, explicitReferer, headerContext, passive);
         sendRedirects(opened);
         res.status(upRes.statusCode || 200);
         res.set({

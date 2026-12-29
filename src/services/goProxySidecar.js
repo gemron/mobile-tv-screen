@@ -49,7 +49,6 @@ class GoProxySidecar {
     };
     this.segmentConfig = null;
     this.pollTimer = null;
-    this.polling = false;
     this.lastMedia = { url: '', status: 'IDLE' };
     this.lastInfo = null;
   }
@@ -106,7 +105,9 @@ class GoProxySidecar {
           const info = JSON.parse(stdout.slice(0, nl));
           if (Number.isInteger(info?.port) && info.port > 0) {
             this.port = info.port;
-            this.startPolling();
+            this.passiveReads = info.passiveReads === true;
+            // The desktop window helper uses this binary too, without media.
+            if (this.lastMedia.url || this.segmentConfig) this.startPolling();
             const initTasks = [];
             if (this.segmentConfig) initTasks.push(this.control('POST', '/segments/config', this.segmentConfig).catch(() => {}));
             if (this.lastMedia.url) initTasks.push(this.control('POST', '/media', this.lastMedia).catch(() => {}));
@@ -179,9 +180,17 @@ class GoProxySidecar {
   }
 
   setMedia(url, status) {
-    this.lastMedia = { url: url || '', status: status || 'IDLE' };
-    if (['IDLE', 'STOPPED'].includes(status) || !url) this.lastInfo = null;
-    if (this.isReady()) this.control('POST', '/media', this.lastMedia).then(() => this.refreshStats()).catch(() => {});
+    const active = url && status && !['IDLE', 'STOPPED'].includes(status);
+    if (!active || url !== this.lastMedia.url) this.lastInfo = null;
+    this.lastMedia = { url: active ? url : '', status: status || 'IDLE' };
+    if (!active) this.stopPolling();
+    if (!this.isReady()) return;
+    if (active) this.startPolling();
+    this.control('POST', '/media', this.lastMedia).then(async () => {
+      // An in-flight sample may still describe the previous movie.
+      await this.pollPromise;
+      return this.refreshStats();
+    }).catch(() => {});
   }
 
   setPlaybackInfo(info, media) {
@@ -229,6 +238,29 @@ class GoProxySidecar {
 
   segmentStats() { return { ...this.lastSegmentStats }; }
 
+  // A read-only miss never starts the sidecar or opens an origin connection.
+  async readCached(targetUrl, scope, range, signal) {
+    if (!this.isReady() || !this.passiveReads) return null;
+    const query = new URLSearchParams({ url: targetUrl, scope, passive: 'only' });
+    return new Promise(resolve => {
+      const req = http.get({
+        hostname: '127.0.0.1', port: this.port, agent: this.agent, signal,
+        path: (range ? '/cache/range?' : '/proxy/segment?') + query,
+        headers: { 'X-Sidecar-Token': this.token, ...(range ? { Range: range } : {}) },
+      }, res => {
+        clearTimeout(timer);
+        if (res.statusCode !== (range ? 206 : 200)) {
+          res.resume();
+          return resolve(null);
+        }
+        const { connection, 'transfer-encoding': transfer, 'keep-alive': keepAlive, ...headers } = res.headers;
+        resolve({ status: res.statusCode, headers, stream: res });
+      });
+      const timer = setTimeout(() => req.destroy(new Error('Cache lookup timed out')), 800);
+      req.on('error', () => { clearTimeout(timer); resolve(null); });
+    });
+  }
+
   async openSegment(targetUrl, upstreamHeaders, scope, reqHeaders, signal) {
     if (!this.isReady()) {
       const ok = await this.start();
@@ -240,6 +272,10 @@ class GoProxySidecar {
     }
     const encodedHeaders = Buffer.from(JSON.stringify(cleanHeaders), 'utf8').toString('base64');
     const query = new URLSearchParams({ url: targetUrl, scope: scope || '' });
+    if (reqHeaders?.clientPrefetch) {
+      if (!this.passiveReads) return null;
+      query.set('passive', 'fill');
+    }
     return new Promise((resolve, reject) => {
       if (signal?.aborted) { reject(Object.assign(new Error('Aborted'), { name: 'AbortError' })); return; }
       const req = http.request({

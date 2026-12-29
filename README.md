@@ -13,7 +13,7 @@
 
 [下载安装包](https://github.com/gemron/mobile-tv-screen/releases/latest) · [使用指南](#快速开始) · [常见问题](#常见问题) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/gemron/mobile-tv-screen/issues)
 
-当前版本 **1.8.0**（2026-12-27）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.8.0)
+当前版本 **1.9.0**（2026-12-30）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.9.0)
 
 </div>
 
@@ -216,11 +216,17 @@ MKV 自动采用 FFmpeg 兼容封装，直接复制视频码流，音频转换�
 
 ### 缓存策略
 
+接收端统一管理 HLS 分片和点播文件块。桌面端和浏览器可以共用同一播放会话下的缓存。浏览器自行预读时，Go 后台不会再启动一轮分片预读。换片、换线或停止播放会取消旧会话的后台任务，缓存按会话、源地址、来源页和凭据上下文隔离。
+
+主播放和拖动请求直接执行。字幕、轨道探测、音画同步检查和进度条预览按此顺序排队，最多同时执行两个任务。同一任务有多个请求时只执行一次。后台任务先尝试只读已有数据，避免改变主播放的预读位置。拖动或可播缓冲不足时，播放器优先补充视频数据，进度条仍会显示时间，已有预览图可以继续使用。
+
+排查卡顿时，可在 `/api/status` 查看 `playbackTasks`。其中 `pressured` 表示当前是否在优先恢复播放，`running` 和 `queued` 列出执行中和排队的任务类型，`reuse` 记录服务启动以来后台任务复用的分片数、文件区间数及字节数。
+
 - HLS 点播前向缓冲目标为 **60 秒**，低码率时最多约 **90 秒**，保留约 **30 秒**已播放数据便于回退。
 - 直播使用较短的前向缓冲窗口，避免照搬点播缓存造成明显直播延迟。
-- 接收端完整 HLS 分片缓存上限为 **64 MiB**，单分片最多 **16 MiB**，同时最多 4 个缓存填充任务；默认有效期最多 120 秒，并按源站缓存策略缩短或禁用复用。
+- Go 后台默认最多缓存 **128 MiB** 完整 HLS 分片，单片最多 **24 MiB**，有效期上限为 180 秒。Node 后台对应上限为 **64 MiB**、**16 MiB** 和 120 秒。两者都按源站缓存策略缩短有效期或禁用复用。
 - 同一分片的并发请求可共用一次下载；不完整或超限的数据不会进入缓存。直播资源、加密密钥、字节范围资源及要求不缓存的响应不会作为普通点播分片复用。
-- 内存缓存与播放器缓冲是两层机制。64 MiB 不是整个程序的内存占用上限，浏览器、解码器和运行时还会使用内存。
+- 分片缓存、播放器缓冲和解码器分别使用内存。分片缓存上限只约束已存入缓存的分片。
 - 普通 MP4 等媒体保持流式转发和 Range 拖动支持，不会为了缓存先下载整部影片。
 - 夸克原文件按 **96 KiB** 分块，初始最多 **96 路**并行、前向预读约 **22.5 MiB**、缓存上限 **32 MiB**；取得实际解码分辨率后按下表自动扩展，并结合文件大小和时长估算码率。2K／4K 并发上限分别为 **192／384**，最多按需开启四条 HTTP/2 连接；先填一条连接，再扩展下一条。每条连接约 900 次请求后提前轮换，已有读取正常结束，不支持时回退 HTTP/1。对播放器保留连续的 HTTP Range 响应，将多个上游小分段按顺序拼接，未完成的分块也可即时供播放。原生播放的起播缓冲目标约 10 秒；兼容封装使用约 2 秒的浏览器缓冲，另有下述服务端成品预读。读取到元数据后最多额外等待 12 秒，已有解码画面但没有缓冲区间时直接起播。拖动优先并取消过时读取，已收齐、正在结束的分块保留入缓存；停止或换片恢复初始预算。缓存按临时地址和凭据上下文隔离，不写入磁盘，不改变视频清晰度。
 
@@ -387,6 +393,9 @@ npm run test:installer -- --online
 
 ```powershell
 npm test
+npm run test:desktop
+npm run test:preview:browser
+npm run test:cache:matrix
 npm run test:buffering
 npm run test:library:browser
 npm run test:workspace:browser
@@ -397,6 +406,8 @@ npm run test:output:browser
 ```
 
 `npm test` 包含播放器路由、快捷键、故障恢复、代理断连、缓存边界、HTTP/2 复用与连接轮换、独立点播与直播、HTML 适配器、影视投屏兼容、DLNA 发现与双向控制、AirPlay 模拟和媒体 Range 测试。
+
+`test:desktop` 和 `test:cache:matrix` 需要先构建 Go 媒体代理。`test:cache:matrix` 还需要 FFmpeg、FFprobe 和 mpv，可将 `MOBILETV_MPV_BIN` 指向 mpv 可执行文件。测试生成 26 组样片，缓存后模拟源站断开，并检查回放、解码和指定样片的取帧、轨道探测。
 
 运行上述浏览器测试需准备 Windows、Edge 和 FFmpeg。`test:workspace:browser` 和 `test:mobile:browser` 检查电脑与手机布局及常用操作。`test:library:browser` 和 `test:buffering` 检查订阅导入、搜索、播放及断流恢复。`test:output:browser` 在本机运行两个 MobileTV 实例，使用模拟设备列表和真实浏览器验证手机推送、HLS 播放、连播、换台及切回电脑，不会向附近的电视发送指令。
 

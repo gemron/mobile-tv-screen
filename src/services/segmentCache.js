@@ -80,6 +80,12 @@ class SegmentCache {
     return entry;
   }
 
+  peek(key) {
+    const entry = this.entries.get(key);
+    if (entry?.expires > this.now()) return entry;
+    return this.fills.get(key)?.promise;
+  }
+
   pending(key) {
     const fill = this.fills.get(key);
     if (fill) this.coalesced++;

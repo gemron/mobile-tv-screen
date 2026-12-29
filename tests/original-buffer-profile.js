@@ -82,7 +82,24 @@ async function integration() {
     mobile = new WebSocket(base.replace('http:', 'ws:') + '/ws?role=mobile');
     await new Promise(resolve => mobile.once('open', resolve)); send(mobile, 3840, 2160);
     await delay(30); assert.equal((await status()).originalCache.profile, '720p', 'stale sessions and remote phones cannot resize the decoded-video buffer');
+    castState.play();
+    const report = (socket, bufferAhead, sessionId = media.sessionId) => socket.send(JSON.stringify({
+      type: 'player-telemetry', data: { sessionId, duration: 600, position: 5, bufferAhead, buffering: bufferAhead < 1 },
+    }));
+    report(mobile, 0);
+    report(tv, 0, media.sessionId - 1);
+    await delay(40);
+    assert.equal((await status()).playbackTasks.pressured, false);
+    report(tv, 0.2);
+    await wait(async () => (await status()).playbackTasks.pressured);
+    const frame = await fetch(base + '/api/media/preview?position=2&sessionId=' + media.sessionId);
+    assert.equal(frame.status, 429, 'underflow must defer the preview before opening any stream');
+    report(tv, 8);
+    await wait(async () => !(await status()).playbackTasks.pressured);
+    castState.seek(180);
+    assert.equal((await status()).playbackTasks.pressured, true);
     const preview = castState.setMedia({ url: '/api/proxy?url=' + encodeURIComponent('https://video-play.quark.cn/preview.m3u8') + '&headerContext=preview', protocol: 'Library', mediaType: 'video', autoPlay: false });
+    assert.equal((await status()).playbackTasks.pressured, false, 'a new movie does not inherit seek pressure');
     send(tv, 3840, 2160, preview.sessionId);
     await delay(30); assert.equal((await status()).originalCache.profile, '默认', 'HLS preview does not claim an original-file memory budget');
     castState.stop();
