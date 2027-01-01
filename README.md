@@ -13,7 +13,7 @@
 
 [下载安装包](https://github.com/gemron/mobile-tv-screen/releases/latest) · [使用指南](#快速开始) · [常见问题](#常见问题) · [参与开发](CONTRIBUTING.md) · [反馈问题](https://github.com/gemron/mobile-tv-screen/issues)
 
-当前版本 **1.10.0**（2027-01-01）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.10.0)
+当前版本 **1.11.0**（2027-01-01）支持 Windows x64、macOS Intel 和 Apple Silicon，以及 Linux x64 和 ARM64。GitHub Actions 自动构建各平台发行包，npm 下载器会选择当前系统和架构对应的文件。[下载与更新说明](https://github.com/gemron/mobile-tv-screen/releases/tag/v1.11.0)
 
 </div>
 
@@ -257,6 +257,7 @@ MKV 自动采用 FFmpeg 兼容封装，直接复制视频码流，音频转换�
 
 | 按键 | 操作 |
 | --- | --- |
+| `/` | 聚焦当前页面的搜索框，投屏页聚焦链接输入框 |
 | `Space` / `K` | 播放 / 暂停 |
 | `←` / `→` | 快退 / 快进 5 秒 |
 | `J` / `L` | 快退 / 快进 10 秒 |
@@ -265,7 +266,7 @@ MKV 自动采用 FFmpeg 兼容封装，直接复制视频码流，音频转换�
 | `P` / `N` | 上一集 / 下一集，直播时切换频道 |
 | `C` | 开关点播字幕，未选择时打开字幕选择 |
 | `I` | 切换画中画 |
-| `↑` / `↓` | 音量调整 5% |
+| `↑` / `↓` | 点播时调整音量 5%，直播时切换频道 |
 | `M` | 静音 / 恢复声音 |
 | `F` | 进入 / 退出全屏 |
 | `S` | 打开字幕搜索与选择 |

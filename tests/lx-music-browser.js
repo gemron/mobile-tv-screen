@@ -46,6 +46,9 @@ async function main() {
   await wait('!musicView.hidden && musicSources.options.length');
   await desktop.click('#musicOnline');
   await wait('!musicOnlineTools.hidden && document.activeElement === lxKeyword');
+  await evaluate('musicOnline.focus()');
+  await desktop.key('/');
+  await wait('document.activeElement === lxKeyword');
   await screen(desktop, 'desktop-empty');
   await desktop.click('#lxSource');
   await wait('lxDialog.open && lxOptions.children.length === 18');

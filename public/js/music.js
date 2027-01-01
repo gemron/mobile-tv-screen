@@ -10,6 +10,8 @@
   const toast = message => window.MobileTVUI?.toast(message);
   const formats = '.mp3,.flac,.wav,.m4a,.aac,.alac,.ogg,.oga,.opus,.weba,.webm,.aiff,.aif,.ape,.mka,.wma';
 
+  const shortcut = mobile ? '' : '<kbd class="field-shortcut" aria-hidden="true">/</kbd>';
+
   // Static template only. All user and subscription data below is inserted as text.
   root.innerHTML = `
     <div class="music-shell">
@@ -65,13 +67,13 @@
               ${btn('musicRefresh','refresh','刷新音乐源')}
               ${btn('musicRemove','remove','移除音乐源')}
             </div>
-            <label class="music-search">${icon('search')}<input type="search" id="musicSearch" placeholder="搜索歌曲、歌手" aria-label="搜索当前歌单"></label>
+            <label class="music-search">${icon('search')}<input type="search" id="musicSearch" placeholder="搜索歌曲、歌手" aria-label="搜索当前歌单">${shortcut}</label>
           </div>
           <div id="musicOnlineTools" hidden>
             <form id="lxSearchForm" role="search">
               <div class="lx-input">
                 <select id="lxPlatform" aria-label="歌曲平台"><option value="all">全部平台</option></select>
-                <input id="lxKeyword" type="search" maxlength="100" placeholder="歌名、歌手或专辑" aria-label="在线搜索歌曲或歌手" enterkeyhint="search" required>
+                <input id="lxKeyword" type="search" maxlength="100" placeholder="歌名、歌手或专辑" aria-label="在线搜索歌曲或歌手" enterkeyhint="search" required>${shortcut}
               </div>
               <button type="submit" class="btn btn-primary" id="lxSearch" aria-label="搜索歌曲">${icon('search')}<span>搜索</span></button>
             </form>
@@ -129,6 +131,7 @@
     </dialog>`;
 
   if (!mobile) {
+    for (const input of [$('musicSearch'), $('lxKeyword')]) input.setAttribute('aria-keyshortcuts', '/');
     root.insertAdjacentHTML('afterend', `<aside id="musicMini" aria-label="音乐快控" hidden>
       <button id="musicReturn">${icon('music')}<span></span></button>
       ${btn('musicMiniToggle','pause','暂停')}${btn('musicMiniNext','next','下一首')}${btn('musicMiniStop','stop','停止播放')}

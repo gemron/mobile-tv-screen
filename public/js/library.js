@@ -183,13 +183,18 @@
     container.replaceChildren(panel);
   }
   function syncSearchUi() {
-    const site=state.config?.sites.find(item=>item.key===state.site),discovery=Boolean(site?.discovery);
-    if(discovery)$('librarySearchAll').checked=true;
-    $('librarySearchAll').disabled=discovery;
-    $('librarySearchAll').title=discovery?'片单提供推荐，搜索会查找全部可用片源':'勾选搜索全部片源，取消只搜索当前片源';
-    const all=$('librarySearchAll').checked;
-    $('librarySearchHint').textContent=state.keyword?`${all?'全部片源':site?.name||'当前片源'} · “${state.keyword}” 的搜索结果`:discovery?'片单提供推荐；点击海报可查找播放线路，也可直接搜索片名、演员。':`正在浏览 ${site?.name||'当前片源'} · 搜索范围：${all?'全部片源':'当前片源'}`;
-    $('libraryResetSearch').hidden=!state.keyword;$('libraryCategories').hidden=Boolean(state.keyword);if(state.keyword)$('libraryFilters').hidden=true;
+    const site = state.config?.sites.find(item => item.key === state.site);
+    const scope = $('librarySearchAll');
+    if (site?.discovery) scope.checked = true;
+    scope.disabled = Boolean(site?.discovery);
+    scope.parentElement.title = scope.disabled ? '片单只提供推荐，搜索会查找全部可用片源' : '关闭后只搜索当前片源';
+    $('librarySite').title = site?.name || '';
+    const hint = $('librarySearchHint');
+    hint.textContent = state.keyword ? '“' + state.keyword + '” · ' + (scope.checked ? '全部片源' : site?.name || '当前片源') : '';
+    hint.title = hint.textContent;
+    $('libraryResetSearch').hidden = !state.keyword;
+    $('libraryCategories').hidden = Boolean(state.keyword);
+    if (state.keyword) $('libraryFilters').hidden = true;
   }
 
   function setMode(mode, tuneIn = false) {
@@ -215,7 +220,9 @@
     $('librarySavedSource').hidden = !config.sources?.length;
     $('librarySiteSettings').disabled = $('librarySiteBrowser').disabled = !config.sites.some(site => site.supported);
     $('librarySavedSource').replaceChildren(...(config.sources?.length ? config.sources.map(item => option(item.id, item.name)) : [option('', '添加订阅地址')]));
-    $('librarySavedSource').value = config.sourceId || ''; renderSavedSources();
+    $('librarySavedSource').value = config.sourceId || '';
+    $('librarySavedSource').title = $('librarySavedSource').selectedOptions[0]?.textContent || '';
+    renderSavedSources();
     const supported = config.sites.filter(site => site.supported);
     $('libraryCompatibility').textContent = config.url ? `${config.sites.length} 个条目 · ${supported.length} 个已接入 · ${config.lives.length} 组直播（可播性取决于源与账号）` : '支持 TVBox 配置、通用点播接口与 M3U / TXT / JSON 直播列表';
     const siteSelect = $('librarySite'); siteSelect.replaceChildren();
@@ -330,6 +337,9 @@
   }
   function renderShelf() {
     $('libraryVod').hidden = state.mode !== 'vod' || state.shelf !== 'browse'; $('libraryLive').hidden = state.mode !== 'live' || state.shelf !== 'browse'; $('libraryCollection').hidden = state.shelf === 'browse';
+    // Keep the single live region beside the controls that triggered the request.
+    if (!$('libraryVod').hidden) $('libraryResetSearch').before($('libraryStatusRow'));
+    else $('libraryCollection').before($('libraryStatusRow'));
     for (const button of document.querySelectorAll('[data-library-shelf]')) { const active = button.dataset.libraryShelf === state.shelf; button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active)); }
     if (state.shelf !== 'browse') {
       status('');
@@ -343,7 +353,7 @@
     const history = state.shelf === 'history', list = state.collection[history ? 'history' : 'favorites'];
     const rawQuery = String(state.collectionQuery || '').trim(), terms = rawQuery ? rawQuery.toLowerCase().split(/\s+/).filter(Boolean) : [];
     const searchInput = $('libraryCollectionSearch');
-    searchInput.placeholder = history ? '搜索历史记录（片名 / 集数 / 频道）' : '搜索收藏（片名 / 频道）';
+    searchInput.placeholder = history ? '搜索片名、集数或频道' : '搜索收藏的影片或频道';
     searchInput.hidden = !list.length && !rawQuery;
     const filtered = terms.length ? list.filter(item => {
       const source = state.config?.sources?.find(s => s.id === item.sourceId);
@@ -364,8 +374,8 @@
     }
     for (const item of filtered) {
       const card = node('article', 'collection-card'), open = node('button', 'collection-open'), body = node('div', 'collection-info'), picture = artworkUrl(item.picture), poster = node('div', 'collection-poster', item.kind === 'live' ? 'TV' : '▶');
-      open.type = 'button'; open.dataset.collectionId = item.id;
-      if (picture) { const image = node('img'); image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer'; image.src = picture; image.addEventListener('error', () => image.remove()); poster.replaceChildren(image); }
+      open.type = 'button'; open.title = item.title; open.dataset.collectionId = item.id;
+      if (picture) { const image = node('img'); image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer'; image.src = picture; image.addEventListener('error', () => { poster.textContent = item.kind === 'live' ? 'TV' : '▶'; }); poster.replaceChildren(image); }
       const source = state.config?.sources?.find(source => source.id === item.sourceId);
       body.append(node('strong', '', item.title), node('span', '', [item.kind === 'live' ? '直播' : item.episode, source?.name || '订阅已移除'].filter(Boolean).join(' · ')));
       if (history && item.kind === 'vod') { body.append(node('small', '', item.duration > 0 && item.position >= item.duration - Math.min(20, item.duration * .05) ? '已看完 · 重新播放' : '看到 ' + timeLabel(item.position))); if (item.duration > 0) { const track = node('div', 'collection-progress'), fill = node('i'); fill.style.width = Math.min(100, 100 * item.position / item.duration) + '%'; track.append(fill); body.append(track); } }
@@ -408,7 +418,21 @@
     $('libraryCategories').replaceChildren();
     for (const category of [{ id: '', name: '推荐' }, ...classes]) {
       const button = node('button', 'category-pill' + (state.category === category.id ? ' active' : ''), category.name); button.type = 'button';
-      button.addEventListener('click', () => { state.category = category.id; state.keyword = ''; state.filters = {}; renderFilters(); $('librarySearch').value = ''; for (const item of $('libraryCategories').children) item.classList.toggle('active', item === button); if (!category.id) loadHome(); else loadList(1); });
+      button.setAttribute('aria-pressed', String(state.category === category.id));
+      button.title = category.name;
+      button.addEventListener('click', () => {
+        state.category = category.id;
+        state.keyword = '';
+        state.filters = {};
+        renderFilters();
+        $('librarySearch').value = '';
+        for (const item of $('libraryCategories').children) {
+          item.classList.toggle('active', item === button);
+          item.setAttribute('aria-pressed', String(item === button));
+        }
+        if (!category.id) loadHome();
+        else loadList(1);
+      });
       $('libraryCategories').append(button);
     }
   }
@@ -457,6 +481,8 @@
       const card = node('button', 'vod-card'); card.type = 'button'; card.title = video.title;
       card.dataset.key = key;
       const artwork = node('div', 'vod-artwork');
+      artwork.dataset.action = video.searchTitle ? '查找片源' : video.folder ? '浏览合集' : '查看详情';
+      card.setAttribute('aria-description', artwork.dataset.action);
       const picture = artworkUrl(video.picture), fallback = node('span', 'vod-poster-placeholder', '暂无海报'); fallback.hidden = Boolean(picture); artwork.append(fallback);
       if (picture) { const img = node('img'); img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.referrerPolicy = 'no-referrer'; img.addEventListener('error', () => { img.hidden = true; fallback.textContent = '海报暂不可用'; fallback.hidden = false; }); img.src = picture; artwork.append(img); }
       if (video.remarks) artwork.append(node('span', 'vod-remark', video.remarks));
@@ -911,7 +937,7 @@
       request.finish();
       renderChannels();
       renderDrawer();
-      status('已载入 ' + data.channels.length + ' 个频道');
+      $('libraryLiveSource').title = $('libraryLiveSource').selectedOptions[0]?.textContent || '';
       return data.channels;
     } catch (error) {
       if (request.id !== state.request) return;
@@ -924,20 +950,44 @@
     if ($('libraryChannelList').hasAttribute('aria-busy')) return;
     const focusedRow = document.activeElement?.closest?.('.live-channel-row'), focusedChannel = focusedRow?.dataset.channel, focusedFavorite = document.activeElement?.classList.contains('live-favorite');
     const group = $('libraryLiveGroup').value, keyword = $('libraryLiveSearch').value.toLowerCase().trim();
+    const channelNumber = /^\d+$/.test(keyword) ? Number(keyword) : null;
     const channels = [];
     for (const [index, channel] of state.channels.entries()) {
-      if ((!group || group === channel.group) && (!keyword || channel.name.toLowerCase().includes(keyword) || String(index + 1) === keyword) && (!state.liveFavorites || isFavorite({ kind: 'live', sourceKey: state.liveSource, channelId: channel.id }))) channels.push({ channel, index });
+      if (group && group !== channel.group) continue;
+      if (keyword && !channel.name.toLowerCase().includes(keyword) && channelNumber !== index + 1) continue;
+      if (state.liveFavorites && !isFavorite({ kind: 'live', sourceKey: state.liveSource, channelId: channel.id })) continue;
+      channels.push({ channel, index });
     }
     $('libraryChannelList').replaceChildren();
     $('libraryMoreChannels').hidden = channels.length <= state.channelLimit;
+    if (state.mode === 'live' && state.shelf === 'browse' && state.liveSource && !state.playerVisible) {
+      status((group || keyword || state.liveFavorites) ? '匹配 ' + channels.length + ' / ' + state.channels.length + ' 个频道' : '共 ' + state.channels.length + ' 个频道');
+    }
     if (!channels.length) {
       if (!state.liveSource) subscriptionPrompt($('libraryChannelList'), true);
-      else $('libraryChannelList').append(node('p', 'library-empty', state.channels.length ? '没有找到匹配频道' : '当前直播源没有可用频道'));
+      else {
+        const empty = node('div', 'library-empty');
+        empty.append(node('p', '', state.channels.length ? '没有匹配的频道' : '当前直播源没有可用频道'));
+        if (group || keyword || state.liveFavorites) {
+          const reset = node('button', 'btn', '查看全部频道');
+          reset.type = 'button';
+          reset.addEventListener('click', () => {
+            state.liveFavorites = false;
+            $('libraryLiveFavorites').setAttribute('aria-pressed', 'false');
+            $('libraryLiveSearch').value = $('libraryLiveGroup').value = '';
+            renderChannels();
+            $('libraryLiveSearch').focus();
+          });
+          empty.append(reset);
+        }
+        $('libraryChannelList').append(empty);
+      }
       return;
     }
     for (const { channel, index } of channels.slice(0, state.channelLimit)) {
       const row = node('article', 'live-channel-row'), button = node('button', 'live-channel'), info = node('div'), number = node('span', 'live-channel-number', String(index + 1).padStart(2, '0'));
       row.dataset.channel = channel.id;
+      button.title = channel.name;
       button.type = 'button'; info.append(node('strong', '', channel.name), node('span', '', `${channel.group}${channel.lines > 1 ? ` · ${channel.lines} 条线路` : ''}`)); button.append(number, info);
       button.classList.toggle('active', currentPlayback()?.channelId === channel.id);
       const selection = { kind: 'live', sourceKey: state.liveSource, channelId: channel.id }, saved = isFavorite(selection), favorite = node('button', 'live-favorite', saved ? '★' : '☆'); favorite.type = 'button'; favorite.setAttribute('aria-label', '收藏频道：' + channel.name); favorite.setAttribute('aria-pressed', String(saved));
@@ -1134,8 +1184,10 @@
     if (event.defaultPrevented || event.key !== '/' || event.isComposing || event.ctrlKey || event.metaKey || event.altKey ||
         state.mode === 'cast' || state.playerVisible || document.querySelector('dialog[open], #logDrawer.open') ||
         event.target.closest?.('input, select, textarea, [contenteditable]')) return;
-    const search = state.mode === 'music' ? $('musicSearch') : state.shelf !== 'browse' ? $('libraryCollectionSearch') : $(state.mode === 'live' ? 'libraryLiveSearch' : 'librarySearch');
-    const target = search.getClientRects().length ? search : browseViewport().querySelector('.subscription-entry input');
+    const search = state.mode === 'music' ? $($('musicOnlineTools').hidden ? 'musicSearch' : 'lxKeyword')
+      : state.shelf !== 'browse' ? $('libraryCollectionSearch')
+      : $(state.mode === 'live' ? 'libraryLiveSearch' : 'librarySearch');
+    const target = search?.getClientRects().length ? search : browseViewport().querySelector('.subscription-entry input');
     if (!target) return;
     event.preventDefault();
     target.focus();
@@ -1166,7 +1218,27 @@
     if (!title) { $('librarySearch').focus(); toast('请输入要在点播接口搜索的片名。'); return; }
     openMatches({searchTitle:title,scope:'api'},event.currentTarget);
   });
-  $('libraryClearHistory').addEventListener('click', async () => { try { state.collection = await api('/collection/remove', { kind: 'history', clear: true }); state.collectionQuery = ''; $('libraryCollectionSearch').value = ''; renderCollectionCounts(); renderCollection(); } catch (error) { toast(error.message); } });
+  $('libraryClearHistory').addEventListener('click', () => {
+    $('libraryClearTitle').textContent = '清空全部 ' + state.collection.history.length + ' 条播放记录？';
+    $('libraryClearDialog').showModal();
+  });
+  $('libraryClearCancel').addEventListener('click', () => $('libraryClearDialog').close());
+  $('libraryClearConfirm').addEventListener('click', async () => {
+    $('libraryClearDialog').close();
+    $('libraryClearHistory').disabled = true;
+    try {
+      state.collection = await api('/collection/remove', { kind: 'history', clear: true });
+      renderCollectionCounts();
+      if (state.shelf === 'history') {
+        state.collectionQuery = '';
+        $('libraryCollectionSearch').value = '';
+        renderCollection();
+        document.querySelector('[data-library-shelf="history"]').focus({ preventScroll: true });
+      }
+      toast('已清空播放历史');
+    } catch (error) { toast(error.message); }
+    finally { $('libraryClearHistory').disabled = false; }
+  });
   $('libraryDetailFavorite').addEventListener('click', event => toggleFavorite({ kind: 'vod', siteKey: state.detailSite || state.site, vodId: state.detail?.id }, event.currentTarget));
   $('libraryPlayerFavorite').addEventListener('click', event => toggleFavorite(currentPlayback(), event.currentTarget));
   $('libraryLiveFavorites').addEventListener('click', () => { state.liveFavorites = !state.liveFavorites; $('libraryLiveFavorites').setAttribute('aria-pressed', String(state.liveFavorites)); renderChannels(); });
@@ -1282,30 +1354,115 @@
     list.unshift(term);
     saveSearchHistory(list);
   }
-  function renderSearchHistory() {
-    const list = state.searchHistory || [];
-    const wrap = $('librarySearchHistory'), target = $('librarySearchHistoryList');
-    if (!wrap || !target) return;
-    wrap.hidden = !list.length;
-    target.replaceChildren();
-    for (const term of list) {
-      const chip = node('span', 'search-history-item');
-      const use = node('button', 'search-history-term', term); use.type = 'button'; use.title = '搜索：' + term;
-      use.addEventListener('click', () => { $('librarySearch').value = term; submitSearch(); });
-      const del = node('button', 'search-history-del', '×'); del.type = 'button'; del.setAttribute('aria-label', '删除搜索记录：' + term);
-      del.addEventListener('click', () => saveSearchHistory(list.filter(item => item !== term)));
-      chip.append(use, del);
-      target.append(chip);
+  const historyRow = $('librarySearchHistory');
+  const historyList = $('librarySearchHistoryList');
+  const historyToggle = $('libraryExpandSearchHistory');
+  let historyExpanded = false;
+
+  // Measure actual line breaks, including translated text, font scaling and the clear action.
+  // Hidden items must also leave the tab order. Reserve the toggle only when it is needed.
+  function fitSearchHistory() {
+    if (!historyRow.clientWidth) return;
+    const focused = document.activeElement;
+    const items = [...historyList.children];
+    for (const item of items) item.hidden = false;
+    historyToggle.hidden = true;
+    const overflow = items.length > 1 && items.at(-1).offsetTop !== items[0].offsetTop;
+    historyExpanded = historyExpanded && overflow;
+    historyToggle.querySelector('span').textContent = historyExpanded ? '收起' : '展开';
+    historyToggle.setAttribute('aria-expanded', String(historyExpanded));
+    historyToggle.hidden = !overflow;
+    if (overflow && !historyExpanded) {
+      const top = items[0].offsetTop;
+      const extra = items.filter(item => item.offsetTop !== top);
+      for (const item of extra) item.hidden = true;
+      if (extra.some(item => item.contains(focused))) historyToggle.focus({ preventScroll: true });
     }
+    if (focused === historyToggle) {
+      (overflow ? historyToggle : items[0]?.firstElementChild)?.focus({ preventScroll: true });
+    }
+  }
+  let historyWidth = 0;
+  new ResizeObserver(([entry]) => {
+    if (historyWidth === entry.contentRect.width) return;
+    historyWidth = entry.contentRect.width;
+    fitSearchHistory();
+  }).observe(historyRow);
+
+  function renderSearchHistory() {
+    const list = state.searchHistory;
+    historyRow.hidden = !list.length;
+    historyList.replaceChildren();
+    for (const [index, term] of list.entries()) {
+      const chip = node('span', 'search-history-item');
+      const use = node('button', 'search-history-term', term);
+      use.type = 'button';
+      use.title = '搜索：' + term;
+      use.addEventListener('click', () => {
+        $('librarySearch').value = term;
+        submitSearch();
+        $('librarySearch').focus({ preventScroll: true });
+      });
+      const del = node('button', 'search-history-del', '×');
+      del.type = 'button';
+      del.title = '删除搜索记录';
+      del.setAttribute('aria-label', '删除搜索记录：' + term);
+      del.addEventListener('click', () => {
+        saveSearchHistory(list.filter((_, i) => i !== index));
+        const visible = historyList.querySelectorAll('.search-history-item:not([hidden]) .search-history-del');
+        (visible[Math.min(index, visible.length - 1)] || $('librarySearch')).focus({ preventScroll: true });
+      });
+      chip.append(use, del);
+      historyList.append(chip);
+    }
+    fitSearchHistory();
   }
   state.searchHistory = loadSearchHistory();
   renderSearchHistory();
-  $('libraryClearSearchHistory').addEventListener('click', () => saveSearchHistory([]));
+  historyToggle.addEventListener('click', () => {
+    const firstHidden = historyList.querySelector('[hidden]');
+    historyExpanded = !historyExpanded;
+    fitSearchHistory();
+    if (historyExpanded && historyToggle.matches(':focus-visible')) firstHidden?.firstElementChild.focus({ preventScroll: true });
+  });
+  historyRow.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && historyExpanded) {
+      event.preventDefault();
+      historyExpanded = false;
+      fitSearchHistory();
+      historyToggle.focus();
+    }
+  });
+
+  let clearedSearches, undoTimer;
+  function dismissUndo() {
+    clearTimeout(undoTimer);
+    clearedSearches = null;
+    $('librarySearchUndo').hidden = true;
+  }
+  $('libraryClearSearchHistory').addEventListener('click', () => {
+    clearedSearches = state.searchHistory;
+    historyExpanded = false;
+    saveSearchHistory([]);
+    $('librarySearchUndo').hidden = false;
+    $('libraryUndoClearSearch').focus({ preventScroll: true });
+    undoTimer = setTimeout(() => {
+      if (document.activeElement === $('libraryUndoClearSearch')) $('librarySearch').focus({ preventScroll: true });
+      dismissUndo();
+    }, 8000);
+  });
+  $('libraryUndoClearSearch').addEventListener('click', () => {
+    if (clearedSearches) saveSearchHistory(clearedSearches);
+    dismissUndo();
+    $('librarySearch').focus({ preventScroll: true });
+  });
   $('libraryCollectionSearch').addEventListener('input', event => { state.collectionQuery = event.target.value; renderCollection(); });
   $('libraryCollectionSearch').addEventListener('search', event => { state.collectionQuery = event.target.value; renderCollection(); });
   function submitSearch() {
     if(!state.site)return;state.keyword=$('librarySearch').value.trim();state.category='';state.filters={};renderFilters();syncSearchUi();
     if(!state.keyword){loadHome();return;}
+    dismissUndo();
+    historyExpanded = false;
     recordSearchHistory(state.keyword);
     if($('librarySearchAll').checked)searchSources(state.keyword);else loadList(1);
   }
@@ -1322,7 +1479,7 @@
   $('libraryMatches').addEventListener('close',()=>{if($('libraryMatches').open)return;state.matchSearch?.controller.abort();state.matchSearch=null;$('libraryMatches').setAttribute('aria-busy','false');state.matchTrigger?.focus({preventScroll:true});});
   $('libraryDetail').addEventListener('close',()=>{if(!$('libraryDetail').open){cancelEpisodeRequest();$('libraryDetailStatus').classList.remove('is-resolving');if(state.detailRequest!=null){if(state.detailRequest===state.request){state.fetching?.abort();state.request++;status('已取消读取选集');}state.detailRequest=null;detailLoading(false);}}});
   $('libraryDetailPicture').addEventListener('error', () => { $('libraryDetailPicture').hidden = true; });
-  $('libraryLiveSource').addEventListener('change', () => { state.liveSource = $('libraryLiveSource').value; loadChannels(); }); $('libraryLiveRefresh').addEventListener('click', () => loadChannels(true));
+  $('libraryLiveSource').addEventListener('change', () => { state.liveSource = $('libraryLiveSource').value; loadChannels(); });
   $('libraryLiveGroup').addEventListener('change', () => { state.channelLimit = 300; renderChannels(); }); $('libraryLiveSearch').addEventListener('input', () => { state.channelLimit = 300; renderChannels(); });
   $('libraryMoreChannels').addEventListener('click', () => { state.channelLimit += 300; renderChannels(); });
   $('libraryPlayerPrevious').addEventListener('click', () => next(-1)); $('libraryPlayerNext').addEventListener('click', () => next(1));

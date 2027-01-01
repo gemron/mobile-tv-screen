@@ -4,10 +4,10 @@ const { spawn } = require('child_process');
 const { setTimeout: delay } = require('timers/promises');
 const WebSocket = require('ws');
 
-async function browserDriver(profile, { gpu = false, media = false, extraArgs = [], executablePath } = {}) {
+async function browserDriver(profile, { gpu = false, media = false, hideScrollbars = true, extraArgs = [], executablePath } = {}) {
   const executable = executablePath || ['C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe', 'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe'].find(file => fs.existsSync(file));
   if (!executable) throw new Error('This optional browser test requires Microsoft Edge on Windows.');
-  const child = spawn(executable, ['--headless=new', ...(gpu ? [] : ['--disable-gpu']), ...extraArgs, '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(executable, ['--headless=new', ...(gpu ? [] : ['--disable-gpu']), ...extraArgs, ...(hideScrollbars ? ['--hide-scrollbars'] : []), '--no-first-run', '--no-default-browser-check', '--autoplay-policy=no-user-gesture-required', '--remote-debugging-port=0', '--user-data-dir=' + profile, 'about:blank'], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
   const endpoint = await new Promise((resolve, reject) => {
     let output = '';
     const timer = setTimeout(() => { child.kill(); reject(new Error('Browser startup timed out')); }, 15000);

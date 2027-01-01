@@ -9,6 +9,66 @@ const { createAppServer } = require('../src/server');
 const { browserDriver } = require('./browser-driver');
 let receiver, browser, origin;
 
+async function checkSearchHistory() {
+  const { evaluate, wait, click, key, viewport, navigate } = browser;
+  const terms = ['海上钢琴师', '很长的片名'.repeat(15), ...Array.from({ length: 14 }, (_, i) => '影片 ' + i)];
+  const saved = 'mobiletv-search-history';
+  await evaluate(`localStorage.setItem('${saved}', JSON.stringify(${JSON.stringify(terms)}))`);
+  await navigate('http://127.0.0.1:' + receiver.port + '/?layout');
+  await wait('document.readyState === "complete" && !librarySearchHistory.hidden && !libraryExpandSearchHistory.hidden');
+  const visible = '[...librarySearchHistoryList.children].filter(el => el.getClientRects().length)';
+  const measure = () => evaluate(`(() => {
+    const items = ${visible};
+    return {
+      count: items.length,
+      rows: new Set(items.map(el => el.offsetTop)).size,
+      overflow: [libraryView,librarySearchHistory,librarySearchHistoryList,librarySearchForm,document.querySelector('.topbar')]
+        .filter(el => el.scrollWidth > el.clientWidth + 1).map(el => el.id || el.className),
+    };
+  })()`);
+  for (const [width,height] of [[1440,900],[1081,700],[740,560],[390,820],[320,640]]) {
+    await viewport(width,height);
+    await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+    const folded = await measure();
+    assert.deepEqual(folded.overflow, [], 'Workspace width ' + width);
+    assert.equal(folded.rows, 1);
+    assert.ok(folded.count > 0 && folded.count < terms.length);
+    await evaluate(`${visible}.at(-1).lastElementChild.focus()`);
+    await key('Tab');
+    assert.ok(await evaluate('document.activeElement === libraryExpandSearchHistory'));
+    await key('Enter', { text: '\r' });
+    assert.ok(await evaluate(`librarySearchHistoryList.children[${folded.count}].firstElementChild === document.activeElement`));
+    const expanded = await measure();
+    assert.equal(expanded.count, terms.length);
+    assert.ok(expanded.rows > 1);
+    assert.deepEqual(expanded.overflow, []);
+    await key('Escape');
+    assert.deepEqual(await measure(), folded);
+  }
+  await viewport(1280,820);
+  await click('#libraryExpandSearchHistory');
+  await click('.search-history-del');
+  assert.equal((await measure()).count, 15);
+  assert.ok(await evaluate('document.activeElement.matches(".search-history-del")'));
+  await click('#libraryClearSearchHistory');
+  assert.ok(await evaluate('librarySearchHistory.hidden && !librarySearchUndo.hidden'));
+  await click('#libraryUndoClearSearch');
+  assert.deepEqual(await evaluate(`JSON.parse(localStorage.getItem('${saved}'))`), terms.slice(1));
+  await click('#libraryExpandSearchHistory');
+  await click('.search-history-item:last-child .search-history-term');
+  await wait('!libraryResetSearch.hidden && !libraryResults.hasAttribute("aria-busy")');
+  assert.equal(await evaluate('librarySearch.value'), terms.at(-1));
+  assert.equal((await measure()).rows, 1);
+  await click('#libraryResetSearch');
+  await wait('!libraryResults.hasAttribute("aria-busy")');
+  await evaluate(`localStorage.setItem('${saved}', '["短片","电影"]')`);
+  await navigate('http://127.0.0.1:' + receiver.port + '/?short');
+  await wait('document.readyState === "complete" && !librarySearchHistory.hidden && libraryResults.querySelector(".vod-card")');
+  assert.ok(await evaluate('libraryExpandSearchHistory.hidden'));
+  assert.equal((await measure()).count, 2);
+  console.log('PASS: recent searches fold without scrollbars, keyboard expansion, deletion, undo and reuse');
+}
+
 async function checkSwitching() {
   let url, slow, attempts = 0;
   origin = http.createServer((request, response) => {
@@ -37,6 +97,7 @@ async function checkSwitching() {
   await evaluate(`document.querySelector("#libraryVod .subscription-entry input").value=${JSON.stringify(url + '/first')}`);
   await click('#libraryVod .subscription-entry button');
   await wait('document.querySelector(".vod-card")?.title==="/fast"');
+  await checkSearchHistory();
   await click('#libraryManageSources');
   await evaluate(`librarySourceUrl.value=${JSON.stringify(url + '/second')}`);
   await click('#libraryImport');
@@ -59,7 +120,7 @@ async function checkSwitching() {
 async function run() {
   receiver = await createAppServer({ port: 0, enableDlna: false, enableAirplay: false, enableTvbox: false,
     identity: { deviceName: 'MobileTV 客厅' } });
-  browser = await browserDriver(path.join(sandbox, 'browser'));
+  browser = await browserDriver(path.join(sandbox, 'browser'), { hideScrollbars: false });
   const base = 'http://127.0.0.1:' + receiver.port;
   await browser.navigate(base);
   await browser.wait('document.readyState === "complete" && qrImg.naturalWidth && !expandQr.disabled');
@@ -69,7 +130,10 @@ async function run() {
       await browser.viewport(width, height);
       const overflow = await browser.evaluate(`[document.body, document.querySelector('.topbar'), ${view}].filter(e=>e.scrollWidth>e.clientWidth+1).map(e=>e.className)`);
       assert.deepEqual(overflow, [], view + ' ' + width + ': ' + overflow);
-      if (process.argv.includes('--screenshots')) await browser.screenshot(path.resolve('data/ui-previews',view+'-'+theme+'-'+width+'.png'));
+      if (process.argv.includes('--screenshots')) {
+        await browser.evaluate('Promise.allSettled(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished)).then(() => true)');
+        await browser.screenshot(path.resolve('data/ui-previews', view + '-' + theme + '-' + width + '.png'));
+      }
     }
     await browser.viewport(1280, 820);
   }

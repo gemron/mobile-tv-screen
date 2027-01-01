@@ -278,6 +278,8 @@ async function run() {
   await browser.key('ArrowDown'); await browser.key('ArrowRight');
   assert.equal(await browser.evaluate('document.activeElement.matches(".live-drawer-channel")'),true);
   await browser.key('Escape'); await browser.wait('libraryChannelDrawer.hidden');
+  // The loading indicator in the center consumes clicks while a channel is connecting.
+  await browser.wait('MobileTVLibraryPlayback()?.title==="测试频道一" && !tvVideo.paused && tvVideo.currentTime>0.5 && !document.elementFromPoint(innerWidth/2,innerHeight/2)?.closest(".playback-feedback")');
   await browser.click('#mediaViewport'); await browser.wait('!libraryChannelDrawer.hidden');
   await browser.click('#mediaViewport'); await browser.wait('libraryChannelDrawer.hidden');
   await new Promise(resolve => setTimeout(resolve, 600));
@@ -456,6 +458,13 @@ async function run() {
   await browser.wait('!libraryCollectionSearch.hidden && document.querySelectorAll("#libraryCollectionList .collection-card").length>0');
   await browser.evaluate('libraryCollectionSearch.value="不存在的历史词";libraryCollectionSearch.dispatchEvent(new Event("input"))');
   await browser.wait('document.querySelectorAll("#libraryCollectionList .collection-card").length===0 && libraryCollectionNote.textContent.includes("找到 0 /")');
+  const historyCount = await browser.evaluate('libraryHistoryCount.textContent');
+  await browser.click('#libraryClearHistory');
+  await browser.wait('libraryClearDialog.open && document.activeElement === libraryClearCancel');
+  assert.ok((await browser.evaluate('libraryClearTitle.textContent')).includes(historyCount));
+  await browser.key('Escape');
+  await browser.wait('!libraryClearDialog.open && document.activeElement === libraryClearHistory');
+  assert.equal(await browser.evaluate('libraryHistoryCount.textContent'), historyCount);
   await browser.evaluate('libraryCollectionSearch.value="独立点播";libraryCollectionSearch.dispatchEvent(new Event("input"))');
   await browser.wait('document.querySelectorAll("#libraryCollectionList .collection-card").length>0');
   await browser.evaluate('libraryCollectionSearch.value="";libraryCollectionSearch.dispatchEvent(new Event("input"));document.querySelector("[data-library-shelf=favorites]").click()');
@@ -473,7 +482,14 @@ async function run() {
   await browser.evaluate('document.getElementById("librarySavedSource").selectedIndex=0;document.getElementById("librarySavedSource").dispatchEvent(new Event("change"))');await browser.wait('!document.getElementById("librarySavedSource").disabled && document.getElementById("librarySavedSource").selectedIndex===0');
   await browser.click('[data-library-nav=live]');await browser.wait('MobileTVLibraryPlayback()?.kind==="live"');
   await browser.evaluate('btnStopCast.click()'); await browser.wait('!document.body.classList.contains("casting-active")');
-  await browser.wait('document.querySelectorAll(".live-channel").length===2');await browser.click('.live-favorite');await browser.wait('document.querySelector(".live-favorite").getAttribute("aria-pressed")==="true"');
+  await browser.wait('document.querySelectorAll(".live-channel").length===2');
+  await browser.evaluate('libraryLiveSearch.value="02";libraryLiveSearch.dispatchEvent(new Event("input"))');
+  await browser.wait('document.querySelectorAll(".live-channel").length===1 && document.querySelector(".live-channel-number").textContent==="02"');
+  await browser.evaluate('libraryLiveSearch.value="找不到的频道";libraryLiveSearch.dispatchEvent(new Event("input"))');
+  await browser.wait('libraryChannelList.querySelector(".library-empty button") && libraryStatus.textContent.includes("0 / 2")');
+  await browser.click('#libraryChannelList .library-empty button');
+  await browser.wait('document.querySelectorAll(".live-channel").length===2 && !libraryLiveSearch.value && document.activeElement===libraryLiveSearch');
+  await browser.click('.live-favorite');await browser.wait('document.querySelector(".live-favorite").getAttribute("aria-pressed")==="true"');
   await browser.click('#libraryLiveFavorites');await browser.wait('document.querySelectorAll(".live-channel").length===1');await browser.screenshot(path.resolve('data/ui-previews/television-channels.png'));
   await browser.click('.live-channel');await browser.wait('window.MobileTVPlayerState()?.protocol==="Live" && tvVideo.currentTime>0.5');await browser.key('c');await browser.wait('!document.getElementById("libraryChannelDrawer").hidden');
   await browser.key('ArrowDown');assert.ok((await browser.evaluate('document.activeElement.textContent')).includes('测试频道二'), 'ArrowDown selects the next channel');await browser.key('Enter');await browser.wait('window.MobileTVPlayerState()?.url.includes("ch%3D2")');await browser.screenshot(path.resolve('data/ui-previews/television-channel-drawer.png'));
@@ -507,6 +523,15 @@ async function run() {
   assert.equal(await browser.evaluate('libraryLiveSource.value===liveReturnSource && libraryLiveGroup.value==="新闻" && libraryLiveSearch.value==="测试" && document.activeElement===liveReturnButton && !libraryLive.hidden'),true,'Return from live playback retains source, channel group, query, keyboard focus and scroll');
   await browser.evaluate('libraryChannelList.style.paddingBottom=""');
   console.log('PASS: return-to-list preserves recommendations, cross-provider searches, category filters/pages, history/favorites, subscriptions and live browsing state');
+  await browser.click('[data-library-shelf=history]');
+  await browser.wait('!libraryClearHistory.hidden && Number(libraryHistoryCount.textContent)>0');
+  const savedFavorites = await browser.evaluate('libraryFavoriteCount.textContent');
+  await browser.click('#libraryClearHistory');
+  await browser.wait('libraryClearDialog.open');
+  await browser.click('#libraryClearConfirm');
+  await browser.wait('!libraryClearDialog.open && libraryHistoryCount.textContent==="0" && libraryClearHistory.hidden && libraryCollectionList.querySelector(".library-empty")');
+  assert.equal(await browser.evaluate('libraryFavoriteCount.textContent'), savedFavorites);
+  console.log('PASS: clear history confirms the full scope, supports cancellation and preserves favorites');
   if (process.argv.includes('--real-source') || process.argv.includes('--real-live')) {
     await browser.evaluate('document.getElementById("btnStopCast").click()');
     await browser.wait('!document.body.classList.contains("casting-active")');

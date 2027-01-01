@@ -61,7 +61,8 @@
         <div class="section-heading"><h2 id="linkCastTitle"><svg class="icon" aria-hidden="true"><use href="/icons.svg#link" /></svg>链接投屏</h2><p class="field-hint" id="quickCastHint" aria-live="polite">支持 MP4、M3U8、FLV 等媒体直链</p></div>
         <div class="cast-bar">
           <div class="cast-field">
-            <input class="input-box" id="quickUrlInput" type="url" aria-label="媒体链接" aria-describedby="quickCastHint" placeholder="粘贴视频、直播或图片链接" autocomplete="off" spellcheck="false" />
+            <input class="input-box" id="quickUrlInput" type="url" aria-label="媒体链接" aria-describedby="quickCastHint" aria-keyshortcuts="/" placeholder="粘贴视频、直播或图片链接" autocomplete="off" spellcheck="false" />
+            <kbd class="field-shortcut" aria-hidden="true">/</kbd>
             <button class="icon-btn" id="clearQuickUrl" type="button" aria-label="清空链接" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#close" /></svg></button>
           </div>
           <button class="btn btn-primary" id="btnQuickCast">开始投屏<svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow" /></svg></button>
@@ -100,23 +101,44 @@
   <main class="library-view" id="libraryView" hidden>
     <section class="library-heading">
       <h1 id="libraryTitle" tabindex="-1">影视片库</h1>
-      <div class="library-source-switch"><label for="librarySavedSource">订阅</label><select class="library-select" id="librarySavedSource" aria-label="已保存的订阅地址"><option value="">添加订阅地址</option></select><button type="button" class="btn" id="libraryManageSources"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg>片源管理</button><button type="button" class="btn" id="libraryAccounts"><svg class="icon" aria-hidden="true"><use href="/icons.svg#user" /></svg>账号</button></div>
+      <nav class="library-shelves" aria-label="我的片库"><button type="button" class="active" data-library-shelf="browse" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#grid" /></svg>浏览</button><button type="button" data-library-shelf="history" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock" /></svg>播放历史 <span id="libraryHistoryCount">0</span></button><button type="button" data-library-shelf="favorites" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#star" /></svg>收藏 <span id="libraryFavoriteCount">0</span></button></nav>
+      <div class="library-source-switch">
+        <label for="librarySavedSource">订阅</label>
+        <select class="library-select" id="librarySavedSource" aria-label="已保存的订阅地址"><option value="">添加订阅地址</option></select>
+        <button type="button" class="btn" id="libraryManageSources" title="片源管理" aria-label="片源管理"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg><span>片源管理</span></button>
+        <button type="button" class="btn" id="libraryAccounts" title="账号" aria-label="账号"><svg class="icon" aria-hidden="true"><use href="/icons.svg#user" /></svg><span>账号</span></button>
+        <button type="button" class="icon-btn" id="libraryRetry" title="刷新当前列表" aria-label="刷新当前列表"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh" /></svg></button>
+      </div>
     </section>
-    <div class="library-browse-bar"><nav class="library-shelves" aria-label="我的片库"><button type="button" class="active" data-library-shelf="browse" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#grid" /></svg>浏览</button><button type="button" data-library-shelf="history" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock" /></svg>播放历史 <span id="libraryHistoryCount">0</span></button><button type="button" data-library-shelf="favorites" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#star" /></svg>收藏 <span id="libraryFavoriteCount">0</span></button></nav><button type="button" class="text-button" id="libraryRetry"><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>刷新</button></div>
-    <div class="library-status-row"><p class="library-status" id="libraryStatus" role="status" aria-live="polite">导入自己的配置后，在电脑浏览和播放。</p><button type="button" class="btn" id="libraryApiSearch" hidden>用点播接口搜索</button><button type="button" class="btn" id="libraryVerify" hidden>打开验证页面</button><button type="button" class="btn" id="libraryVerifyRetry" hidden>重试</button></div>
+    <div class="library-status-row" id="libraryStatusRow"><p class="library-status" id="libraryStatus" role="status" aria-live="polite">导入自己的配置后，在电脑浏览和播放。</p><button type="button" class="btn" id="libraryApiSearch" hidden>用点播接口搜索</button><button type="button" class="btn" id="libraryVerify" hidden>打开验证页面</button><button type="button" class="btn" id="libraryVerifyRetry" hidden>重试</button></div>
     <section class="library-pane" id="libraryCollection" aria-label="历史与收藏" hidden>
-      <div class="collection-heading"><p id="libraryCollectionNote"></p><div class="collection-tools"><input class="input-box collection-search" id="libraryCollectionSearch" type="search" maxlength="100" placeholder="搜索历史记录（片名 / 集数 / 频道）" aria-label="搜索历史与收藏" /><button type="button" class="text-button" id="libraryClearHistory" hidden>清空历史</button></div></div>
+      <div class="collection-heading"><p id="libraryCollectionNote"></p><div class="collection-tools"><div class="library-search-field"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search" /></svg><input class="input-box collection-search" id="libraryCollectionSearch" type="search" aria-keyshortcuts="/" maxlength="100" placeholder="搜索片名、集数或频道" aria-label="搜索历史与收藏" /><kbd class="field-shortcut" aria-hidden="true">/</kbd></div><button type="button" class="text-button" id="libraryClearHistory" hidden>清空历史</button></div></div>
       <div class="library-list-scroll" id="libraryCollectionScroll"><div class="collection-grid" id="libraryCollectionList"></div></div>
     </section>
     <section class="library-pane" id="libraryVod" aria-label="点播片库">
-      <div class="library-toolbar vod-toolbar">
-        <label class="library-source-choice"><span>浏览片源</span><select class="library-select" id="librarySite" aria-label="点播站点"></select></label>
-        <form class="library-search" id="librarySearchForm"><div class="library-search-field"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search" /></svg><input class="input-box" id="librarySearch" type="search" maxlength="200" placeholder="搜索片名或演员" aria-label="搜索片名或演员" aria-keyshortcuts="/" /></div><label class="library-search-scope"><input id="librarySearchAll" type="checkbox" />搜索全部片源</label><button type="submit" class="btn btn-primary">搜索</button><button type="button" class="btn" id="libraryCancelSearch" hidden>停止</button></form>
+      <div class="vod-tools">
+        <div class="library-toolbar vod-toolbar">
+          <label class="library-source-choice"><span>浏览片源</span><select class="library-select" id="librarySite" aria-label="点播站点"></select></label>
+          <form class="library-search" id="librarySearchForm" role="search">
+            <div class="library-search-field"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search" /></svg><input class="input-box" id="librarySearch" type="search" maxlength="200" placeholder="搜索片名或演员" aria-label="搜索片名或演员" aria-keyshortcuts="/" /><kbd class="field-shortcut" aria-hidden="true">/</kbd></div>
+            <label class="library-search-scope"><input id="librarySearchAll" type="checkbox" />搜索全部片源</label>
+            <button type="submit" class="btn btn-primary">搜索</button>
+            <button type="button" class="btn" id="libraryCancelSearch" hidden>停止</button>
+          </form>
+        </div>
+        <div class="search-history" id="librarySearchHistory" role="group" aria-label="最近搜索" hidden>
+          <span class="search-history-label" title="最近搜索"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock" /></svg><span>最近搜索</span></span>
+          <div class="search-history-list" id="librarySearchHistoryList"></div>
+          <button type="button" class="text-button" id="libraryExpandSearchHistory" aria-controls="librarySearchHistoryList" aria-expanded="false" hidden><span>展开</span><svg class="icon" aria-hidden="true"><use href="/icons.svg#chevron" /></svg></button>
+          <button type="button" class="text-button" id="libraryClearSearchHistory" aria-label="清空最近搜索" title="清空最近搜索"><svg class="icon" aria-hidden="true"><use href="/icons.svg#remove" /></svg><span>清空</span></button>
+        </div>
+        <div class="search-history-undo" id="librarySearchUndo" hidden><span role="status">已清空最近搜索</span><button class="text-button" type="button" id="libraryUndoClearSearch">撤销</button></div>
       </div>
-      <div class="search-history" id="librarySearchHistory" aria-label="最近搜索" hidden><span class="search-history-label">最近搜索</span><div class="search-history-list" id="librarySearchHistoryList"></div><button type="button" class="text-button" id="libraryClearSearchHistory">清空</button></div>
-      <div class="library-search-context"><p id="librarySearchHint"></p><button class="text-button" type="button" id="libraryResetSearch" hidden>返回推荐</button></div>
+      <div class="library-discovery">
+        <nav class="library-categories" id="libraryCategories" aria-label="影片分类"></nav>
+        <div class="library-search-context" id="librarySearchContext"><p id="librarySearchHint"></p><button class="text-button" type="button" id="libraryResetSearch" hidden>返回推荐</button></div>
+      </div>
       <nav class="search-source-tabs" id="librarySearchSources" aria-label="按片源筛选搜索结果" hidden></nav>
-      <nav class="library-categories" id="libraryCategories" aria-label="影片分类"></nav>
       <div class="library-filter-row" id="libraryFilters" hidden></div>
       <div class="library-filter-row schedule-filters" id="libraryScheduleFilters" hidden><label>比赛日期<select class="library-select" id="libraryMatchDate" aria-label="比赛日期"><option value="">全部日期</option></select></label><label>比赛状态<select class="library-select" id="libraryMatchStatus" aria-label="比赛状态"><option value="">全部状态</option><option value="live">直播中</option><option value="upcoming">未开始</option><option value="finished">已结束</option></select></label><span>同日直播优先，再按开赛时间排列</span></div>
       <div class="library-list-scroll" id="libraryResultsScroll"><div class="vod-grid" id="libraryResults"><div class="library-empty">先导入影视配置，选择一个已适配的站点。</div></div>
@@ -124,12 +146,25 @@
     </section>
     <section class="library-pane" id="libraryLive" aria-label="直播频道" hidden>
       <div class="live-welcome"><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg><p id="libraryLiveHint">↑ ↓ 换台 · 数字选台 · 按确定键或单击画面打开频道表</p><button class="btn" id="libraryLiveResume" hidden>进入电视模式</button></div>
-      <div class="library-toolbar live-toolbar"><select class="library-select" id="libraryLiveSource" aria-label="直播源"></select><select class="library-select" id="libraryLiveGroup" aria-label="频道分组"><option value="">全部分组</option></select><button class="btn" id="libraryLiveFavorites" aria-pressed="false">☆ 收藏频道</button><button class="btn" id="libraryLiveRefresh">刷新频道</button><div class="library-search"><input class="input-box" id="libraryLiveSearch" type="search" placeholder="频道名称 / 编号" aria-label="搜索直播频道" /></div></div>
+      <div class="library-toolbar live-toolbar">
+        <select class="library-select" id="libraryLiveSource" aria-label="直播源"></select>
+        <select class="library-select" id="libraryLiveGroup" aria-label="频道分组"><option value="">全部分组</option></select>
+        <button class="btn" id="libraryLiveFavorites" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#star" /></svg>收藏频道</button>
+        <div class="library-search-field"><svg class="icon" aria-hidden="true"><use href="/icons.svg#search" /></svg><input class="input-box" id="libraryLiveSearch" type="search" placeholder="搜索频道名称或台号" aria-label="搜索直播频道" aria-keyshortcuts="/" /><kbd class="field-shortcut" aria-hidden="true">/</kbd></div>
+      </div>
       <div class="library-list-scroll" id="libraryChannelScroll"><div class="live-channel-grid" id="libraryChannelList"><p class="library-empty">导入配置并选择直播源</p></div></div>
       <div class="library-pager"><button class="btn" id="libraryMoreChannels" hidden>更多频道</button></div>
     </section>
   </main>
 
+  <dialog class="app-dialog" id="libraryClearDialog" aria-labelledby="libraryClearTitle" aria-describedby="libraryClearNote">
+    <h2 id="libraryClearTitle">清空全部播放历史？</h2>
+    <p class="field-hint" id="libraryClearNote">将删除所有订阅的播放记录和观看进度，收藏会保留。此操作无法撤销。</p>
+    <div class="history-confirm-actions">
+      <button type="button" class="btn" id="libraryClearCancel" autofocus>取消</button>
+      <button type="button" class="btn btn-danger" id="libraryClearConfirm">清空全部</button>
+    </div>
+  </dialog>
   <dialog class="app-dialog source-manager" id="librarySourcesDialog" aria-labelledby="librarySourcesTitle">
     <div class="dialog-heading"><div><h2 id="librarySourcesTitle">片源管理</h2><p class="field-hint">地址保存在本机，可随时切换。</p></div><button type="button" class="icon-btn" id="libraryCloseSources" aria-label="关闭片源管理">×</button></div>
     <div id="librarySavedSources" class="saved-sources"></div>
