@@ -484,7 +484,14 @@ class MpvHost {
     this.active = true;
     // A pause on the previous file must not override autoplay on the next one.
     const opts = { pause: options.pause ? 'yes' : 'no' };
-    if (options.start > 0) opts.start = String(Math.max(0, Number(options.start) || 0));
+    if (options.isLive === true) {
+      // Follow audio across live timestamp jumps and rebuild a small reserve
+      // after underruns. loadfile scopes these options to this stream.
+      opts['video-sync'] = 'audio';
+      opts['cache-pause-wait'] = '3';
+    } else if (options.start > 0) {
+      opts.start = String(Math.max(0, Number(options.start) || 0));
+    }
     const optStr = Object.entries(opts).map(([k, v]) => `${k}=${v}`).join(',');
     const res = await this.command('loadfile', url, 'replace', -1, optStr);
     if (res?.error && res.error !== 'success') {

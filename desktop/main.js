@@ -130,6 +130,7 @@ function launch() {
       const parsed = new URL(url, origin + '/');
       if (!['http:', 'https:'].includes(parsed.protocol)) return { error: 'invalid-url' };
       return mpv.load(parsed.href, options && typeof options === 'object' ? {
+        isLive: options.isLive === true,
         start: Number(options.start) || 0, pause: Boolean(options.pause), detail: options.detail === true,
       } : {});
     } catch { return { error: 'invalid-url' }; }
@@ -141,6 +142,7 @@ function launch() {
   ipcMain.handle('mobiletv:mpv-command', (event, args) => {
     if (closing || !isWindowRequest(event) || !mpv.available() || !Array.isArray(args) || !args.length) return { error: 'invalid' };
     const [cmd, prop] = args;
+    if (cmd === 'get_property' && prop === 'avsync') return mpv.command('get_property', 'avsync');
     if (!mpvAllowedCmds.has(cmd)) return { error: 'disallowed' };
     if (cmd === 'set_property' && !mpvAllowedProps.has(String(prop))) return { error: 'disallowed-prop' };
     if (cmd === 'stop') return mpv.stop();

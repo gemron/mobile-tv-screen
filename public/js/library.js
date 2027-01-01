@@ -192,7 +192,7 @@
     $('libraryResetSearch').hidden=!state.keyword;$('libraryCategories').hidden=Boolean(state.keyword);if(state.keyword)$('libraryFilters').hidden=true;
   }
 
-  function setMode(mode) {
+  function setMode(mode, tuneIn = false) {
     if (state.mode !== mode) begin();
     state.mode = mode;
     window.MobileTVUI?.updateTitle?.({ section: ({ cast: '投屏', vod: '影视片库', live: '直播电视', music: '音乐' })[mode] || 'MobileTV' });
@@ -205,7 +205,8 @@
     state.shelf = 'browse'; renderShelf();
     if (mode === 'cast' || mode === 'music') return;
     $('libraryTitle').textContent = mode === 'live' ? '直播电视' : '影视片库';
-    if (mode === 'live') loadChannels();
+    if (mode === 'live' && tuneIn) enterTelevision();
+    else if (mode === 'live') loadChannels();
     else loadHome();
   }
 
@@ -224,6 +225,7 @@
     const liveSelect = $('libraryLiveSource'); liveSelect.replaceChildren();
     for (const source of config.lives) liveSelect.append(option(source.key, source.name + (source.supported ? '' : '（待适配）'), !source.supported));
     state.liveSource = config.lives.some(item => item.key === state.liveSource && item.supported) ? state.liveSource : config.lives.find(item => item.supported)?.key || ''; liveSelect.value = state.liveSource;
+    updateLiveResume();
     $('libraryParser').replaceChildren(option('', '自动 / 直链播放'), ...config.parsers.map(item => option(item.key, item.name + (item.supported === false ? '（待移植）' : item.type === 0 ? '（网页）' : '（JSON）'),item.supported===false)));
     const pending = config.sites.filter(site => !site.supported);
     $('libraryUnsupported').replaceChildren(...pending.map(site => { const row = node('div', 'compatibility-row'); row.append(node('strong', '', site.name), node('span', '', site.reason)); return row; }));
@@ -315,7 +317,16 @@
   function renderCollectionCounts() {
     $('libraryHistoryCount').textContent = state.collection.history.length; $('libraryFavoriteCount').textContent = state.collection.favorites.length;
     updateFavoriteButtons();
-    const last = state.collection.history.find(item => item.kind === 'live'); $('libraryLiveResume').hidden = !last; if (last) $('libraryLiveResume').textContent = '继续观看 · ' + last.title;
+    updateLiveResume();
+  }
+  function lastLiveChannel() {
+    return state.collection.history.find(item => item.kind === 'live' && item.sourceId === state.config?.sourceId &&
+      state.config?.lives.some(src => src.supported && src.key === item.sourceKey));
+  }
+  function updateLiveResume() {
+    const last = lastLiveChannel();
+    $('libraryLiveResume').hidden = !state.liveSource;
+    $('libraryLiveResume').textContent = last ? '继续观看 · ' + last.title : '进入电视模式';
   }
   function renderShelf() {
     $('libraryVod').hidden = state.mode !== 'vod' || state.shelf !== 'browse'; $('libraryLive').hidden = state.mode !== 'live' || state.shelf !== 'browse'; $('libraryCollection').hidden = state.shelf === 'browse';
@@ -377,7 +388,7 @@
   async function resumeItem(id, favorite = false, button) {
     const view = captureBrowseView(button); if (state.playerVisible) state.returnView = view; else state.launchView = view;
     if (button) button.disabled = true; status('正在恢复播放…');
-    try { const result = await api('/resume', { id, favorite }); state.playback = result.playback; const config = await api('/config'); if (config.sourceId !== state.config?.sourceId) { state.channels = []; state.drawerSource = ''; $('libraryDrawerGroup').replaceChildren(option('', '全部分组')); renderConfig(config); } updateControls(); await refreshCollection(); }
+    try { const result = await api('/resume', { id, favorite }); state.playback = result.playback; const config = await api('/config'); if (config.sourceId !== state.config?.sourceId) { state.channels = []; state.drawerSource = ''; renderConfig(config); } updateControls(); await refreshCollection(); }
     catch (error) { state.launchView = null; report(error); toast(error.message); }
     finally { if (button) button.disabled = false; }
   }
@@ -863,6 +874,22 @@
     clearInterval(pending.timer);clearTimeout(pending.timeout);pending.controller.abort();pending.button.disabled=false;
   }
 
+  async function enterTelevision() {
+    const epoch = state.request, sourceId = state.config?.sourceId;
+    if (!state.config) return;
+    await refreshCollection().catch(() => {});
+    if (state.mode !== 'live' || state.playerVisible || state.shelf !== 'browse' ||
+        epoch !== state.request || state.config?.sourceId !== sourceId) return;
+    const last = lastLiveChannel();
+    if (last) state.liveSource = $('libraryLiveSource').value = last.sourceKey;
+    const channels = await loadChannels();
+    if (!channels?.length || state.playerVisible || state.mode !== 'live' || state.shelf !== 'browse') return;
+    const channel = channels.find(c => c.id === last?.channelId) ||
+      channels.find(c => c.name === last?.title && c.group === last?.group) || channels[0];
+    state.launchView = captureBrowseView();
+    state.launchView.channelId = channel.id;
+    await playChannel(channel.id);
+  }
   async function loadChannels(refresh = false) {
     if (!state.liveSource) {
       status('');
@@ -885,6 +912,7 @@
       renderChannels();
       renderDrawer();
       status('已载入 ' + data.channels.length + ' 个频道');
+      return data.channels;
     } catch (error) {
       if (request.id !== state.request) return;
       request.finish();
@@ -923,37 +951,135 @@
   async function playChannel(channelId, line = 0, button) {
     clearTimeout(state.digitTimer); state.channelDigits = '';
     if (button) button.disabled = true; status('正在连接频道…');
-    try { const result = await api('/live/play', { sourceKey: state.liveSource, channelId, line }); state.playback = result.playback; updateControls(); showChannelOsd(); renderDrawer(); refreshCollection().catch(() => {}); }
+    try {
+      const result = await api('/live/play', { sourceKey: state.liveSource, channelId, line });
+      state.playback = result.playback;
+      updateControls();
+      showChannelOsd();
+      if ($('libraryChannelDrawer').hidden) $('playerStage').focus({ preventScroll: true });
+      refreshCollection().catch(() => {});
+    }
     catch (error) { state.launchView = null; report(error); toast(error.message, state.playerVisible && error); }
     finally { if (button) button.disabled = false; }
   }
 
   function showChannelOsd(text) {
-    const current = currentPlayback(); if (!current || current.kind !== 'live') return;
-    const index = current.channels.findIndex(channel => channel.id === current.channelId);
-    $('libraryChannelOsd').textContent = text || `${String(index + 1).padStart(2, '0')}  ${current.title}`; $('libraryChannelOsd').hidden = false;
-    clearTimeout(state.osdTimer); state.osdTimer = setTimeout(() => { $('libraryChannelOsd').hidden = true; }, 2800);
-  }
-  function renderDrawer() {
-    const current = currentPlayback(); if (current?.kind !== 'live') return;
-    const channels = state.drawerSource === current.sourceKey ? state.channels : current.channels;
-    const groups = [...new Set(channels.map(channel => channel.group).filter(Boolean))], signature = JSON.stringify([current.sourceId, current.sourceKey, groups]);
-    if ($('libraryDrawerGroup').dataset.groups !== signature) { const previous = $('libraryDrawerGroup').value; $('libraryDrawerGroup').replaceChildren(option('', '全部分组'), ...groups.map(group => option(group, group))); if (groups.includes(previous)) $('libraryDrawerGroup').value = previous; $('libraryDrawerGroup').dataset.groups = signature; }
-    const query = $('libraryDrawerSearch').value.toLowerCase().trim(), group = $('libraryDrawerGroup').value, focusedChannel = document.activeElement?.closest?.('.live-drawer-channel')?.dataset.channel;
-    const list = $('libraryDrawerList'); list.replaceChildren();
-    for (const [index, channel] of channels.entries()) {
-      if (group && group !== channel.group || query && !channel.name.toLowerCase().includes(query) && String(index + 1) !== query) continue;
-      const button = node('button', 'live-drawer-channel' + (channel.id === current.channelId ? ' active' : ''), `${String(index + 1).padStart(2, '0')}  ${channel.name}`); button.type = 'button'; button.dataset.channel = channel.id; button.setAttribute('aria-current', channel.id === current.channelId ? 'true' : 'false');
-      button.addEventListener('click', () => { state.liveSource = current.sourceKey; playChannel(channel.id, 0, button); }); list.append(button);
-      if (list.childElementCount >= 300) break;
+    const current = currentPlayback();
+    if (current?.kind !== 'live') return;
+    const index = current.channels.findIndex(c => c.id === current.channelId);
+    const channel = current.channels[index], osd = $('libraryChannelOsd');
+    osd.replaceChildren();
+    if (text) osd.append(node('strong', '', text));
+    else {
+      const info = node('div');
+      info.append(node('strong', '', current.title),
+        node('span', '', [channel?.group, channel?.lines > 1 ? '线路 ' + (current.channelLine + 1) + ' / ' + channel.lines : '', '↑ ↓ 换台', '确定键打开频道表'].filter(Boolean).join('  ·  ')));
+      osd.append(node('b', '', String(index + 1).padStart(2, '0')), info);
     }
-    if (!list.childElementCount) list.append(node('p', 'field-hint', '没有匹配的频道'));
-    if (focusedChannel && !$('libraryChannelDrawer').hidden) [...list.children].find(button => button.dataset.channel === focusedChannel)?.focus({ preventScroll: true });
+    osd.hidden = false;
+    clearTimeout(state.osdTimer);
+    state.osdTimer = setTimeout(() => { osd.hidden = true; }, 3000);
+  }
+
+  function focusGuideChannel() {
+    const list = $('libraryDrawerList');
+    const target = list.querySelector('.active') || list.querySelector('.live-drawer-channel');
+    if (target) {
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ block: 'center' });
+    } else $('libraryDrawerSearch').focus();
+  }
+
+  function renderDrawer() {
+    const current = currentPlayback();
+    if (current?.kind !== 'live' || $('libraryChannelDrawer').hidden) return;
+    const channels = current.channels;
+    const favorites = new Set(state.collection.favorites.filter(f => f.kind === 'live' &&
+      f.sourceId === current.sourceId && f.sourceKey === current.sourceKey).map(f => f.channelId));
+    const groups = [...new Set(channels.map(c => c.group).filter(Boolean))];
+    const rail = $('libraryDrawerGroup'), list = $('libraryDrawerList');
+    const query = $('libraryDrawerSearch').value.trim().toLowerCase();
+    const focused = document.activeElement?.closest('.live-guide-row');
+    const fromStar = document.activeElement?.classList.contains('live-guide-star');
+    const prevScroll = list.scrollTop;
+    const group = state.guideGroup ?? '';
+    const signature = JSON.stringify([groups, state.guideGroup]);
+    if (rail.dataset.signature !== signature) {
+      rail.dataset.signature = signature;
+      rail.replaceChildren();
+      for (const [key, label] of [['', '全部频道'], [null, '我的收藏'], ...groups.map(g => [g, g])]) {
+        const tab = node('button', 'live-guide-group', label);
+        tab.type = 'button';
+        tab.setAttribute('aria-pressed', String(key === (state.guideGroup === null ? null : group)));
+        tab.addEventListener('click', () => {
+          state.guideGroup = key;
+          renderDrawer();
+          list.scrollTop = 0;
+          rail.querySelector('[aria-pressed=true]')?.focus({ preventScroll: true });
+        });
+        rail.append(tab);
+      }
+    }
+    const fragment = document.createDocumentFragment();
+    let total = 0;
+    for (const [index, channel] of channels.entries()) {
+      const saved = favorites.has(channel.id);
+      if (state.guideGroup === null ? !saved : group && group !== channel.group) continue;
+      if (query && !channel.name.toLowerCase().includes(query) && Number(query) !== index + 1) continue;
+      total++;
+      const active = channel.id === current.channelId;
+      const row = node('div', 'live-guide-row');
+      row.dataset.channel = channel.id;
+      const button = node('button', 'live-drawer-channel' + (active ? ' active' : ''));
+      button.type = 'button';
+      button.dataset.channel = channel.id;
+      button.setAttribute('aria-current', String(active));
+      button.append(node('span', 'live-guide-number', String(index + 1).padStart(2, '0')), node('span', 'live-guide-name', channel.name));
+      if (active) {
+        const bars = node('span', 'live-on-air');
+        bars.setAttribute('aria-label', '正在播放');
+        bars.append(node('i'), node('i'), node('i'));
+        button.append(bars);
+      }
+      button.addEventListener('click', async () => {
+        if (active) return toggleChannels(false);
+        state.liveSource = current.sourceKey;
+        await playChannel(channel.id, 0, button);
+        if (state.playback?.channelId === channel.id) toggleChannels(false);
+      });
+      const star = node('button', 'live-guide-star', saved ? '★' : '☆');
+      star.type = 'button';
+      star.setAttribute('aria-label', (saved ? '取消收藏' : '收藏') + channel.name);
+      star.setAttribute('aria-pressed', String(saved));
+      star.addEventListener('click', () => toggleFavorite({ kind: 'live', sourceKey: current.sourceKey, channelId: channel.id }, star));
+      row.append(button, star);
+      fragment.append(row);
+    }
+    $('liveDrawerCount').textContent = total + ' 个频道';
+    list.replaceChildren(fragment);
+    if (!total) list.append(node('p', 'live-guide-empty', query ? '没有匹配的频道，试试其他名称或台号' : '还没有收藏，点频道旁的星标即可添加'));
+    if (focused) {
+      list.scrollTop = prevScroll;
+      const row = [...list.children].find(item => item.dataset.channel === focused.dataset.channel);
+      if (row) row.querySelector(fromStar ? '.live-guide-star' : '.live-drawer-channel').focus({ preventScroll: true });
+      else focusGuideChannel();
+    }
   }
   function toggleChannels(open = $('libraryChannelDrawer').hidden) {
-    $('libraryChannelDrawer').hidden = !open;
-    if (open) { renderDrawer(); ($('libraryDrawerList').querySelector('.active') || $('libraryDrawerSearch')).focus(); }
-    else $('playerStage').focus({ preventScroll: true });
+    const drawer = $('libraryChannelDrawer');
+    if (open && currentPlayback()?.kind !== 'live') return;
+    drawer.hidden = !open;
+    $('libraryChannelToggle').setAttribute('aria-expanded', String(open));
+    if (open) {
+      clearTimeout(state.digitTimer);
+      state.channelDigits = '';
+      $('libraryChannelOsd').hidden = true;
+      state.guideGroup = '';
+      $('libraryDrawerSearch').value = '';
+      renderDrawer();
+      $('libraryDrawerGroup').scrollTop = 0;
+      focusGuideChannel();
+    } else $('playerStage').focus({ preventScroll: true });
   }
 
   function currentPlayback() { const current = window.MobileTVPlayerState?.(); return current && state.playback?.sessionId === current.sessionId && ['Library', 'Live'].includes(current.protocol) && !['IDLE', 'STOPPED'].includes(current.status) ? state.playback : null; }
@@ -965,6 +1091,7 @@
     if (!playback) {
       $('libraryPlayerPrevious').hidden = $('libraryPlayerNext').hidden = true;
       $('libraryChannelDrawer').hidden = $('libraryChannelOsd').hidden = true;
+      $('libraryChannelToggle').setAttribute('aria-expanded', 'false');
       return;
     }
     const vod = playback.kind === 'vod';
@@ -989,7 +1116,7 @@
   }
 
   function navigateTo(mode) {
-    setMode(mode);
+    setMode(mode, mode === 'live');
     $('libraryView').scrollTop = 0;
     browseViewport().scrollTop = 0;
     $(mode === 'cast' ? 'castTitle' : mode === 'music' ? 'musicTitle' : 'libraryTitle').focus({ preventScroll: true });
@@ -1043,14 +1170,57 @@
   $('libraryDetailFavorite').addEventListener('click', event => toggleFavorite({ kind: 'vod', siteKey: state.detailSite || state.site, vodId: state.detail?.id }, event.currentTarget));
   $('libraryPlayerFavorite').addEventListener('click', event => toggleFavorite(currentPlayback(), event.currentTarget));
   $('libraryLiveFavorites').addEventListener('click', () => { state.liveFavorites = !state.liveFavorites; $('libraryLiveFavorites').setAttribute('aria-pressed', String(state.liveFavorites)); renderChannels(); });
-  $('libraryLiveResume').addEventListener('click', event => { const last = state.collection.history.find(item => item.kind === 'live'); if (last) resumeItem(last.id, false, event.currentTarget); });
+  $('libraryLiveResume').addEventListener('click', enterTelevision);
   $('libraryChannelToggle').addEventListener('click', () => toggleChannels()); $('libraryCloseChannels').addEventListener('click', () => toggleChannels(false));
-  $('libraryDrawerSearch').addEventListener('input', renderDrawer); $('libraryDrawerGroup').addEventListener('change', renderDrawer);
+  $('libraryDrawerSearch').addEventListener('input', renderDrawer);
+  window.addEventListener('resize', () => {
+    if (!$('libraryChannelDrawer').hidden && document.activeElement?.closest('.live-guide-row, .live-guide-group')) {
+      document.activeElement.scrollIntoView({ block: 'center' });
+    }
+  });
+  $('liveGuideBack').addEventListener('click', () => { toggleChannels(false); $('btnStopCast').click(); });
   $('libraryChannelDrawer').addEventListener('keydown', event => {
-    if (event.key === 'Escape') { event.preventDefault(); toggleChannels(false); return; }
-    if (event.key === 'Enter' && event.target.closest('.live-drawer-channel')) { event.preventDefault(); if (!event.repeat) event.target.closest('.live-drawer-channel').click(); return; }
-    if (!['ArrowUp', 'ArrowDown'].includes(event.key) || /INPUT|SELECT/.test(event.target.tagName)) return;
-    const buttons = [...$('libraryDrawerList').querySelectorAll('button')], index = buttons.indexOf(document.activeElement); event.preventDefault(); buttons[(index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
+    if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
+    const target = event.target, key = event.key;
+    const inSearch = target === $('libraryDrawerSearch');
+    if (key === 'Escape' || (!inSearch && key.toLowerCase() === 'c')) {
+      event.preventDefault();
+      if (inSearch && target.value) { target.value = ''; renderDrawer(); }
+      else toggleChannels(false);
+      return;
+    }
+    const group = target.closest('.live-guide-group'), row = target.closest('.live-guide-row');
+    if (inSearch) {
+      if (key === 'ArrowDown' || key === 'Enter') { event.preventDefault(); focusGuideChannel(); }
+      return;
+    }
+    if (key === 'Enter' && (group || row)) {
+      event.preventDefault();
+      if (!event.repeat) {
+        target.click();
+        if (group) focusGuideChannel();
+      }
+      return;
+    }
+    if (key === 'ArrowLeft' || key === 'ArrowRight') {
+      event.preventDefault();
+      if (key === 'ArrowLeft') {
+        if (target.matches('.live-guide-star')) row.querySelector('.live-drawer-channel').focus();
+        else $('libraryDrawerGroup').querySelector('[aria-pressed=true]')?.focus();
+      } else if (group) { group.click(); focusGuideChannel(); }
+      else if (row) row.querySelector('.live-guide-star').focus();
+      return;
+    }
+    if (!['ArrowUp', 'ArrowDown'].includes(key)) return;
+    event.preventDefault();
+    const buttons = [...document.querySelectorAll(group ? '.live-guide-group' : '.live-drawer-channel')];
+    const index = buttons.indexOf(group || row?.querySelector('.live-drawer-channel'));
+    const selected = buttons[(index + (key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length];
+    if (selected) {
+      if (group) selected.click();
+      else selected.focus();
+      document.activeElement.scrollIntoView({ block: 'nearest' });
+    }
   });
   document.addEventListener('pointerdown', event => { if (!$('libraryChannelDrawer').hidden && !event.target.closest('#libraryChannelDrawer, #libraryChannelToggle')) toggleChannels(false); });
   $('librarySourceForm').addEventListener('submit', event => { event.preventDefault(); importSource($('librarySourceUrl').value); });
@@ -1195,6 +1365,20 @@
         clearTimeout(state.digitTimer); state.digitTimer = setTimeout(tuneNumber, 1400); return;
       }
       if (event.key === 'Enter' && state.channelDigits) { event.preventDefault(); clearTimeout(state.digitTimer); tuneNumber(); return; }
+      if (window.MobileTVPlayerState?.()?.output || !$('libraryChannelDrawer').hidden ||
+          document.querySelector('#playerOptions[open], #playerRate[open]')) return;
+      if (event.key === 'Enter' && !event.target.closest?.('button, summary, a')) {
+        event.preventDefault();
+        toggleChannels(true);
+        return;
+      }
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        if (state.tuning) return;
+        state.tuning = true;
+        next(event.key === 'ArrowUp' ? -1 : 1).finally(() => { state.tuning = false; });
+        return;
+      }
     }
     if (current && ['n', 'p'].includes(event.key.toLowerCase())) { event.preventDefault(); next(event.key.toLowerCase() === 'n' ? 1 : -1); }
   });

@@ -1,4 +1,5 @@
 const { SegmentCache } = require('./segmentCache');
+const { LiveSegments } = require('./liveSegments');
 const { OriginalRangeCache } = require('./originalRangeCache');
 const { OriginalHttpPool } = require('./originalHttpPool');
 const { GoProxySidecar } = require('./goProxySidecar');
@@ -24,6 +25,7 @@ class MediaCacheCenter {
     this.generation = 0;
     this.scheduler = new PlaybackScheduler();
     this.segments = new SegmentCache(options.cache);
+    this.live = new LiveSegments(open);
     this.pool = options.originalCache?.open ? null : new OriginalHttpPool({ fallback: open, connectionsPerOrigin: 4 });
     this.ranges = new OriginalRangeCache({
       open: this.pool ? this.pool.open.bind(this.pool) : open, adaptive: true, ...options.originalCache,
@@ -38,13 +40,13 @@ class MediaCacheCenter {
     // Preserve the existing router control/status API without overriding
     // the stores' own clear() and setMedia() methods.
     this.mediaCache = {
-      clear: () => { this.segments.clear(); this.go?.clearSegments(); },
+      clear: () => { this.live.clear(); this.segments.clear(); this.go?.clearSegments(); },
       stats: () => this.segmentStats(),
     };
     this.originalCache = {
       setMedia: (url, status) => this.setMedia({ url, status }),
       setPlaybackInfo: (info, media) => this.setPlaybackInfo(info, media),
-      clear: () => { this.go?.clear(); this.ranges.clear(); this.segments.clear(); },
+      clear: () => { this.live.clear(); this.go?.clear(); this.ranges.clear(); this.segments.clear(); },
       close: () => this.close(),
       stats: () => this.rangeStats(),
     };
@@ -54,6 +56,7 @@ class MediaCacheCenter {
     const next = !url || ['IDLE', 'STOPPED'].includes(status) ? '' : url;
     if (next === this.media && this.sessionId === sessionId) return;
     this.generation++;
+    this.live.clear();
     if (this.media && next === this.media) {
       this.ranges.clear();
       this.go?.clear();
@@ -177,9 +180,11 @@ class MediaCacheCenter {
     return this.pool ? { ...js, transport: this.pool.stats() } : js;
   }
 
-  stats() { return { ...this.scheduler.stats(), reuse: { ...this.reuse } }; }
+  stats() { return { ...this.scheduler.stats(), reuse: { ...this.reuse },
+    live: { ...this.live.stats, pending: this.live.pending.size } }; }
 
   close() {
+    this.live.clear();
     this.scheduler.reset();
     this.segments.clear();
     this.go?.close();

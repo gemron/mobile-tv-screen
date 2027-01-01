@@ -449,6 +449,115 @@ fallbackSurface.listeners.loadedmetadata();
 assert.equal(fallbackSurface.currentTime, 47.5, 'Browser fallback keeps the native position after window failure');
 nativePlayer.cast(phoneVideo, 'auto', 'video', { sessionId: 3, metadata: { isLive: true }, startPosition: 33, startPositionUnit: 'seconds' });
 assert.equal(nativeLoads.at(-1).start, 0, 'Live playback ignores stored positions');
+assert.equal(nativeLoads.at(-1).isLive, true, 'The native player receives the live flag independently of the URL');
+nativePlayer.cast(phoneVideo, 'auto', 'video', { sessionId: 4, startPosition: 42, startPositionUnit: 'seconds' });
+assert.equal(nativeLoads.at(-1).isLive, false, 'A movie after a live stream uses the VOD clock');
+assert.equal(nativeLoads.at(-1).start, 42, 'VOD resume remains available after a channel switch');
+
+{
+  let clock = 0, notify;
+  const loads = [];
+  const player = createPlayer({ now: () => clock, mpv: {
+    available: true, onEvent(fn) { notify = fn; }, stop() {}, setProperty() {},
+    async load(url, options) { loads.push({ url, ...options }); return { error: 'success' }; },
+  } });
+  const prop = (name, data) => notify({ event: 'property-change', name, data });
+  const advance = ms => { clock += ms; player.runInterval(1000); };
+  const tune = (sessionId, status = 'PLAYING') => player.cast('/channel-' + sessionId + '.m3u8', 'auto', 'video',
+    { sessionId, status, metadata: { isLive: true } });
+  tune(1);
+  assert.equal(new URL(loads[0].url).searchParams.get('liveSession'), '1');
+  prop('time-pos', 300);
+  prop('paused-for-cache', true);
+  advance(11000);
+  prop('demuxer-cache-state', { 'total-bytes': 1024 });
+  advance(11000);
+  assert.equal(loads.length, 1, 'Incoming bytes protect a slow live stream');
+  prop('demuxer-cache-state', { 'total-bytes': 1024 });
+  advance(1000);
+  assert.deepEqual(loads[1], loads[0], 'Reopen the same live source with no seek');
+  prop('eof-reached', true);
+  advance(12000);
+  assert.equal(loads.length, 3, 'Abrupt live EOF can recover');
+  advance(12000);
+  advance(30000);
+  assert.equal(loads.length, 3, 'Two retries per outage');
+  const retry = player.elements.get('btnRetryStream');
+  assert.equal(retry.hidden, false);
+  retry.listeners.click();
+  assert.equal(loads.length, 4);
+  assert.equal(retry.hidden, true);
+  tune(1, 'PAUSED');
+  advance(30000);
+  tune(1);
+  advance(11000);
+  assert.equal(loads.length, 4, 'A pause does not count as an outage');
+  tune(2);
+  advance(2000);
+  assert.equal(loads.length, 5, 'Switching channels cancels the old countdown');
+  assert.equal(new URL(loads.at(-1).url).searchParams.get('liveSession'), '2');
+  advance(10000);
+  assert.equal(loads.length, 6);
+  notify({ event: 'playback-restart' });
+  for (let i = 1; i <= 32; i++) { prop('time-pos', i); advance(1000); }
+  prop('paused-for-cache', true);
+  advance(12000);
+  advance(12000);
+  assert.equal(loads.length, 8, 'Sustained playback resets the retry budget');
+  tune(2, 'STOPPED');
+  advance(30000);
+  assert.equal(loads.length, 8);
+  player.cast(phoneVideo, 'auto', 'video', { sessionId: 3 });
+  prop('paused-for-cache', true);
+  advance(30000);
+  assert.equal(loads.length, 9, 'Never reconnect a paused or buffering movie');
+  assert.equal(new URL(loads.at(-1).url).searchParams.has('liveSession'), false);
+  console.log('PASS: native live recovery, progress, retries, pause, manual retry, channel changes and VOD isolation');
+}
+
+(async () => {
+  let clock = 0, notify, request, drift = -8.77;
+  const loads = [];
+  const player = createPlayer({ now: () => clock, mpv: {
+    available: true, onEvent(fn) { notify = fn; }, stop() {}, setProperty() {},
+    async load(url) { loads.push(url); return { error: 'success' }; },
+    async command(...args) { request = args; return { data: drift }; },
+  } });
+  const tune = sessionId => {
+    player.cast('/live-' + sessionId + '.m3u8', 'auto', 'video', { sessionId, metadata: { isLive: true } });
+    notify({ event: 'playback-restart' });
+  };
+  const tick = async data => {
+    clock += 1000;
+    notify({ event: 'property-change', name: 'time-pos', data });
+    player.runInterval(1000);
+    await new Promise(resolve => setImmediate(resolve));
+  };
+  tune(1);
+  await tick(170);
+  await tick(171);
+  assert.equal(request, undefined, 'A high initial timestamp is not a discontinuity');
+  await tick(191);
+  assert.deepEqual(request, ['get_property', 'avsync']);
+  await tick(192);
+  drift = 0.001;
+  await tick(193);
+  drift = 2;
+  await tick(194);
+  await tick(195);
+  assert.equal(loads.length, 1, 'Short drift and recovered timestamps do not interrupt playback');
+  await tick(196);
+  assert.deepEqual(loads, [loads[0], loads[0]], 'Persistent drift after a jump reopens the same line');
+  notify({ event: 'playback-restart' });
+  await tick(400);
+  await tick(1);
+  await tick(2);
+  const pending = tick(3);
+  tune(2);
+  await pending;
+  assert.equal(loads.length, 3, 'An in-flight reading cannot reload a new channel');
+  console.log('PASS: live timestamp jumps, transient drift, sustained drift and channel isolation');
+})().catch(error => { console.error(error); process.exitCode = 1; });
 
 (async () => {
   const changes = [];

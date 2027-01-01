@@ -7,6 +7,7 @@ const { spawn } = require('child_process');
 const express = require('express');
 const castState = require('./castState');
 const { MediaCacheCenter } = require('./mediaCacheCenter');
+const { liveTimeline } = require('./liveTimeline');
 const { MediaTracks } = require('./mediaTracks');
 const { mp4NeedsAudioSync } = require('./mp4Timeline');
 const { RemuxBuffer } = require('./remuxBuffer');
@@ -148,14 +149,16 @@ async function openUpstreamStream(targetUrl, reqHeaders, maxRedirects = 5, signa
  * Rewrite M3U8 playlist URIs (segments, variant playlists, #EXT-X-KEY, #EXT-X-MAP)
  * so all nested fetches flow seamlessly through /api/proxy.
  */
-function rewriteM3u8(content, baseUrl, explicitReferer = '', headerContext = '', preview = false) {
+function rewriteM3u8(content, baseUrl, explicitReferer = '', headerContext = '', preview = false, live = null) {
   const refParam = (explicitReferer ? `&referer=${encodeURIComponent(explicitReferer)}` : '') + (headerContext ? `&headerContext=${encodeURIComponent(headerContext)}` : '');
   const toProxyUrl = (rawUri, playlist = false) => {
     const target = new URL(rawUri, baseUrl);
     // FFmpeg checks the end of the proxy URL. Keep a recognized suffix visible
     // after signed query strings and scoped headers without changing the upstream URL.
     const ext = preview && target.pathname.match(/\.(?:ts|m2ts|m4s|mp4|m4a|aac|mp3|vtt|webvtt|ac3|ec3|m3u8?)$/i)?.[0];
-    const suffix = ext ? '&ext=' + ext : '';
+    const part = !playlist && live?.parts?.get(target.href);
+    const suffix = ext ? '&ext=' + ext : live && (playlist || part)
+      ? '&liveSession=' + live.sessionId + (part ? '&livePart=' + part : '') : '';
     return `/api/proxy?url=${encodeURIComponent(target.href)}${refParam}${playlist ? '&hls=1' : ''}${suffix}`;
   };
 
@@ -357,7 +360,11 @@ function createProxyRouter(options = {}) {
       return;
     }
 
-    const upstreamHeaders = { ...Object.fromEntries(Object.entries(resolveUpstreamHeaders(headerContext ? '' : targetUrl, explicitReferer)).map(([key, value]) => [key.toLowerCase(), value])), ...customHeaders };
+    const headersFor = (url, custom) => ({
+      ...Object.fromEntries(Object.entries(resolveUpstreamHeaders(headerContext ? '' : url, explicitReferer)).map(([key, value]) => [key.toLowerCase(), value])),
+      ...custom,
+    });
+    const upstreamHeaders = headersFor(targetUrl, customHeaders);
     if (req.headers.range) {
       upstreamHeaders.Range = boundedOriginalRange(targetUrl,headerContext,req.headers.range);
     }
@@ -366,7 +373,7 @@ function createProxyRouter(options = {}) {
     }
 
     let opened;
-    let cacheFill;
+    let cacheFill, usedLive = false;
     const controller = new AbortController();
     let clientClosed = req.aborted || res.destroyed;
     const cleanupUpstream = () => {
@@ -395,6 +402,18 @@ function createProxyRouter(options = {}) {
     const quarkEligible = rangeRead && originalCache.eligible(targetUrl, headerContext, req.headers.range);
     const goVodEligible = rangeRead && goSidecar?.available() && isGoVodRangeEligible(targetUrl, req.headers.range, castState.getSnapshot());
     const dynamic = mediaHeaders.hasPlaylistContext(headerContext, targetUrl);
+    const current = req.query.liveSession && castState.getSnapshot();
+    const live = !passive && !dynamic && req.method === 'GET' && current?.metadata?.isLive &&
+      String(current.sessionId) === req.query.liveSession && current.sessionId === center.sessionId;
+    const read = live && req.query.livePart && !req.headers['if-range'] &&
+      (!req.headers.range || /^bytes=0-$/i.test(req.headers.range)) &&
+      center.live.request(req.query.livePart, targetUrl, cacheScope, url => {
+        const custom = headerContext ? mediaHeaders.get(headerContext, url) : {};
+        if (!custom || mediaHeaders.hasPlaylistContext(headerContext, url)) return null;
+        const headers = headersFor(url, custom);
+        if (req.headers.range) headers.Range = req.headers.range;
+        return headers;
+      }, controller.signal);
     if (quarkEligible || goVodEligible || cacheable) {
       const signal = controller.signal;
       const common = { url: targetUrl, scope: cacheScope, headers: upstreamHeaders, signal };
@@ -430,6 +449,12 @@ function createProxyRouter(options = {}) {
       if (reason) res.set('X-Media-Reason', encodeURIComponent(reason.toWellFormed()));
     }
     try {
+      if (read?.opened) {
+        opened = await read.opened;
+        if (clientClosed) return;
+        if (opened?.upRes.destroyed) opened = null;
+        if (opened) { usedLive = true; center.live.stats.used++; }
+      }
       if (passive && !cacheable && !req.headers['if-range'] && req.headers.range && req.query.hls !== '1') {
         opened = await center.readRange({ url: targetUrl, scope: cacheScope, dynamic }, upstreamHeaders, controller.signal);
         if (opened) opened.finalUrl = targetUrl;
@@ -499,7 +524,13 @@ function createProxyRouter(options = {}) {
           await center.registerPlaylist(bodyText, finalUrl, cacheScope, upstreamHeaders, mediaHeaders.hasPlaylistContext(headerContext, finalUrl));
           if (clientClosed || res.destroyed || res.headersSent) return;
         }
-        const rewritten = rewriteM3u8(bodyText, finalUrl, explicitReferer, headerContext, passive);
+        let context;
+        if (live && cacheScope === center.scope(explicitReferer, headerContext)) {
+          const window = center.live.register(bodyText, finalUrl, targetUrl, cacheScope);
+          context = { sessionId: current.sessionId, parts: window?.parts };
+          if (window) bodyText = bodyText.replace(/^#EXT-X-MEDIA-SEQUENCE:\d+/m, '#EXT-X-MEDIA-SEQUENCE:' + window.sequence);
+        }
+        const rewritten = rewriteM3u8(bodyText, finalUrl, explicitReferer, headerContext, passive, context);
         sendRedirects(opened);
         res.status(upRes.statusCode || 200);
         res.set({
@@ -571,18 +602,29 @@ function createProxyRouter(options = {}) {
     if (upRes.headers['cache-control']) passHeaders['Cache-Control'] = upRes.headers['cache-control'];
     if (upRes.headers.etag) passHeaders.ETag = upRes.headers.etag;
     if (upRes.headers['last-modified']) passHeaders['Last-Modified'] = upRes.headers['last-modified'];
+    const timeline = read && (upRes.statusCode === 200 || (upRes.statusCode === 206 && /^bytes 0-/.test(passHeaders['Content-Range']))) &&
+      (!upRes.headers['content-encoding'] || upRes.headers['content-encoding'] === 'identity');
+    if (timeline) {
+      delete passHeaders.ETag;
+      delete passHeaders['Last-Modified'];
+      passHeaders['Cache-Control'] = 'no-store';
+    }
     if (cacheFill && (upRes.statusCode !== 200 || upRes.headers['content-encoding'] && upRes.headers['content-encoding'] !== 'identity')) { cacheFill.cancel(); cacheFill = null; }
 
     try {
-      passHeaders['X-Media-Cache'] = cacheFill ? 'MISS' : 'BYPASS';
+      passHeaders['X-Media-Cache'] = cacheFill ? 'MISS' : usedLive ? 'LIVE' : 'BYPASS';
       if (req.observeAudio && req.method === 'GET' && (upRes.statusCode === 200 ||
           (upRes.statusCode === 206 && /^bytes 0-/i.test(passHeaders['Content-Range'])))) req.observeAudio(upRes);
       res.writeHead(upRes.statusCode || 200, passHeaders);
-      if (firstChunk) {
+      if (firstChunk && !timeline) {
         if (cacheFill) cacheFill.append(firstChunk);
         res.write(firstChunk);
       }
-      if (cacheFill) {
+      if (timeline) {
+        const clock = liveTimeline(read.part, center.live.stats);
+        if (firstChunk) clock.write(firstChunk);
+        pipeline(upRes, clock, res, err => { if (err) cleanupUpstream(); });
+      } else if (cacheFill) {
         const fill = cacheFill;
         const capture = new Transform({
           transform(chunk, encoding, done) { fill.append(chunk); done(null, chunk); },

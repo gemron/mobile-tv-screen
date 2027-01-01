@@ -123,7 +123,7 @@
       <div class="library-pager" id="libraryPager" hidden><button class="btn" id="libraryPrevious">上一页</button><span id="libraryPage"></span><button class="btn" id="libraryMore">下一页</button></div>
     </section>
     <section class="library-pane" id="libraryLive" aria-label="直播频道" hidden>
-      <div class="live-welcome"><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg><p id="libraryLiveHint">N / P 换台 · 数字选台 · C 频道表</p><button class="btn" id="libraryLiveResume" hidden>继续观看</button></div>
+      <div class="live-welcome"><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg><p id="libraryLiveHint">↑ ↓ 换台 · 数字选台 · 按确定键或单击画面打开频道表</p><button class="btn" id="libraryLiveResume" hidden>进入电视模式</button></div>
       <div class="library-toolbar live-toolbar"><select class="library-select" id="libraryLiveSource" aria-label="直播源"></select><select class="library-select" id="libraryLiveGroup" aria-label="频道分组"><option value="">全部分组</option></select><button class="btn" id="libraryLiveFavorites" aria-pressed="false">☆ 收藏频道</button><button class="btn" id="libraryLiveRefresh">刷新频道</button><div class="library-search"><input class="input-box" id="libraryLiveSearch" type="search" placeholder="频道名称 / 编号" aria-label="搜索直播频道" /></div></div>
       <div class="library-list-scroll" id="libraryChannelScroll"><div class="live-channel-grid" id="libraryChannelList"><p class="library-empty">导入配置并选择直播源</p></div></div>
       <div class="library-pager"><button class="btn" id="libraryMoreChannels" hidden>更多频道</button></div>
@@ -183,7 +183,22 @@
 
   <section class="player-stage" id="playerStage" tabindex="-1" aria-label="大屏播放器">
     <div class="player-window-drag" aria-hidden="true"></div>
-    <aside class="live-channel-drawer" id="libraryChannelDrawer" aria-label="正在播放的频道表" hidden><div class="live-drawer-heading"><h2>频道表</h2><button type="button" class="icon-btn" id="libraryCloseChannels" aria-label="关闭频道表">×</button></div><input class="input-box" id="libraryDrawerSearch" type="search" aria-label="查找频道" placeholder="频道名称 / 编号" /><select class="library-select" id="libraryDrawerGroup" aria-label="筛选频道分组"><option value="">全部分组</option></select><div class="live-drawer-list" id="libraryDrawerList"></div><p class="field-hint">↑ ↓ 选择 · Enter 换台 · Esc 关闭</p></aside><div class="live-channel-osd" id="libraryChannelOsd" role="status" hidden></div>
+    <aside class="live-channel-drawer" id="libraryChannelDrawer" aria-label="直播频道表" hidden>
+      <div class="live-drawer-heading">
+        <h2><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg> 频道表</h2>
+        <span id="liveDrawerCount"></span>
+        <button type="button" class="icon-btn" id="libraryCloseChannels" aria-label="关闭频道表"><svg class="icon"><use href="/icons.svg#close" /></svg></button>
+      </div>
+      <label class="live-drawer-search"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.7"/><path d="m16 16 5 5"/></svg>
+        <input id="libraryDrawerSearch" type="search" aria-label="查找频道" placeholder="搜索频道或输入台号" autocomplete="off" />
+      </label>
+      <div class="live-guide-columns">
+        <nav id="libraryDrawerGroup" aria-label="频道分组"></nav>
+        <div class="live-drawer-list" id="libraryDrawerList" aria-label="频道列表"></div>
+      </div>
+      <div class="live-guide-foot"><button type="button" id="liveGuideBack" title="返回直播列表，选择直播源">返回选台</button><span><kbd>← →</kbd> 切换栏</span><span><kbd>↑ ↓</kbd> 选择</span><span><kbd>确定</kbd> 换台</span></div>
+    </aside>
+    <div class="live-channel-osd" id="libraryChannelOsd" role="status" hidden></div>
     <div class="media-viewport" id="mediaViewport"><video id="tvVideo" playsinline preload="auto" crossorigin="anonymous"></video><video id="tvMirrorVideo" playsinline autoplay muted></video><img id="tvImage" alt="投屏图片" /><div class="audio-stage" id="audioStage"><div class="audio-disc"><svg class="icon"><use href="/icons.svg#volume" /></svg></div><h2 id="audioTitle">音频投屏中</h2><p id="audioArtist"></p></div><div class="playback-feedback"><span class="buffering-pill" id="bufferingPill" role="status">正在加载内容…</span><button type="button" class="btn" id="btnRetryStream" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>重新加载</button></div>
       <div id="outputStage" hidden>
         <div class="output-emblem"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cast" /></svg></div>
@@ -318,7 +333,7 @@
     <p class="field-hint" id="subtitleImageStyleNote" hidden>图像字幕按原图合入画面。此处设置用于文字字幕。</p>
   </section>
 </dialog>
-  <dialog class="app-dialog keyboard-dialog" id="keyboardDialog" aria-labelledby="keyboardTitle"><div class="dialog-heading"><div><h2 id="keyboardTitle">键盘快捷键</h2></div><button class="icon-btn" id="btnCloseKeyboard" aria-label="关闭快捷键帮助"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="shortcut-list"><div><span>播放 / 暂停</span><span><kbd>Space</kbd> <kbd>K</kbd></span></div><div><span>后退 / 前进 5 秒</span><span><kbd>←</kbd> <kbd>→</kbd></span></div><div><span>后退 / 前进 10 秒</span><span><kbd>J</kbd> <kbd>L</kbd></span></div><div><span>跳到 0% 至 90%</span><span><kbd>0</kbd> – <kbd>9</kbd></span></div><div><span>开关字幕（点播）</span><kbd>C</kbd></div><div><span>画中画</span><kbd>I</kbd></div><div><span>调节音量</span><span><kbd>↓</kbd> <kbd>↑</kbd></span></div><div><span>上一集 / 上一台</span><kbd>P</kbd></div><div><span>下一集 / 下一台</span><kbd>N</kbd></div><div><span>静音 / 取消静音</span><kbd>M</kbd></div><div><span>进入 / 退出全屏</span><kbd>F</kbd></div><div><span>字幕搜索与选择</span><kbd>S</kbd></div><div><span>收起面板 / 退出全屏</span><kbd>Esc</kbd></div><div><span>定位链接或搜索框</span><kbd>/</kbd></div><div><span>查看快捷键</span><kbd>?</kbd></div></div><p class="field-hint">Tab 切换操作，Enter 确认。播放快捷键在投屏时生效。</p></dialog>
+  <dialog class="app-dialog keyboard-dialog" id="keyboardDialog" aria-labelledby="keyboardTitle"><div class="dialog-heading"><div><h2 id="keyboardTitle">键盘快捷键</h2></div><button class="icon-btn" id="btnCloseKeyboard" aria-label="关闭快捷键帮助"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="shortcut-list"><div><span>播放 / 暂停</span><span><kbd>Space</kbd> <kbd>K</kbd></span></div><div><span>后退 / 前进 5 秒</span><span><kbd>←</kbd> <kbd>→</kbd></span></div><div><span>后退 / 前进 10 秒</span><span><kbd>J</kbd> <kbd>L</kbd></span></div><div><span>百分比跳转 / 直播选台</span><span><kbd>0</kbd> – <kbd>9</kbd></span></div><div><span>字幕 / 直播频道表</span><kbd>C</kbd></div><div><span>画中画</span><kbd>I</kbd></div><div><span>调节音量 / 直播换台</span><span><kbd>↓</kbd> <kbd>↑</kbd></span></div><div><span>上一集 / 上一台</span><kbd>P</kbd></div><div><span>下一集 / 下一台</span><kbd>N</kbd></div><div><span>静音 / 取消静音</span><kbd>M</kbd></div><div><span>进入 / 退出全屏</span><kbd>F</kbd></div><div><span>字幕搜索与选择</span><kbd>S</kbd></div><div><span>收起面板 / 退出全屏</span><kbd>Esc</kbd></div><div><span>定位链接或搜索框</span><kbd>/</kbd></div><div><span>查看快捷键</span><kbd>?</kbd></div></div><p class="field-hint">Tab 切换操作，Enter 确认。直播时按 Enter 打开频道表。</p></dialog>
   <button class="log-backdrop" id="logBackdrop" aria-label="关闭连接诊断" hidden></button><aside class="log-drawer" id="logDrawer" role="dialog" aria-modal="true" aria-hidden="true" aria-label="连接诊断"><div class="log-header"><div><span class="eyebrow">CONNECTION</span><h2>连接诊断</h2></div><button class="icon-btn" id="btnCloseLogs" aria-label="关闭连接诊断"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div><div class="log-body" id="logBody"></div></aside>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/js/output.js"></script>
