@@ -103,7 +103,7 @@
       <h1 id="libraryTitle" tabindex="-1">影视片库</h1>
       <nav class="library-shelves" aria-label="我的片库"><button type="button" class="active" data-library-shelf="browse" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="/icons.svg#grid" /></svg>浏览</button><button type="button" data-library-shelf="history" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#clock" /></svg>播放历史 <span id="libraryHistoryCount">0</span></button><button type="button" data-library-shelf="favorites" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#star" /></svg>收藏 <span id="libraryFavoriteCount">0</span></button></nav>
       <div class="library-source-switch">
-        <label for="librarySavedSource">订阅</label>
+        <label for="librarySavedSource" id="librarySourceLabel">点播订阅</label>
         <select class="library-select" id="librarySavedSource" aria-label="已保存的订阅地址"><option value="">添加订阅地址</option></select>
         <button type="button" class="btn" id="libraryManageSources" title="片源管理" aria-label="片源管理"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg><span>片源管理</span></button>
         <button type="button" class="btn" id="libraryAccounts" title="账号" aria-label="账号"><svg class="icon" aria-hidden="true"><use href="/icons.svg#user" /></svg><span>账号</span></button>
@@ -145,7 +145,7 @@
       <div class="library-pager" id="libraryPager" hidden><button class="btn" id="libraryPrevious">上一页</button><span id="libraryPage"></span><button class="btn" id="libraryMore">下一页</button></div>
     </section>
     <section class="library-pane" id="libraryLive" aria-label="直播频道" hidden>
-      <div class="live-welcome"><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg><p id="libraryLiveHint">↑ ↓ 换台 · 数字选台 · 按确定键或单击画面打开频道表</p><button class="btn" id="libraryLiveResume" hidden>进入电视模式</button></div>
+      <div class="live-welcome"><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg><p id="libraryLiveHint">选择频道开始播放，播放时按 ↑ ↓ 换台，按确定键打开频道表。</p><button class="btn" id="libraryLiveResume" hidden>播放第一台</button></div>
       <div class="library-toolbar live-toolbar">
         <select class="library-select" id="libraryLiveSource" aria-label="直播源"></select>
         <select class="library-select" id="libraryLiveGroup" aria-label="频道分组"><option value="">全部分组</option></select>
@@ -166,11 +166,23 @@
     </div>
   </dialog>
   <dialog class="app-dialog source-manager" id="librarySourcesDialog" aria-labelledby="librarySourcesTitle">
-    <div class="dialog-heading"><div><h2 id="librarySourcesTitle">片源管理</h2><p class="field-hint">地址保存在本机，可随时切换。</p></div><button type="button" class="icon-btn" id="libraryCloseSources" aria-label="关闭片源管理">×</button></div>
+    <div class="dialog-heading"><div><h2 id="librarySourcesTitle">点播订阅管理</h2><p class="field-hint" id="librarySourceScope"></p></div><button type="button" class="icon-btn" id="libraryCloseSources" aria-label="关闭订阅管理"><svg class="icon" aria-hidden="true"><use href="/icons.svg#close" /></svg></button></div>
+    <div class="subscription-files">
+      <button type="button" class="btn" id="libraryImportFile"><svg class="icon" aria-hidden="true"><use href="/icons.svg#upload" /></svg>导入 JSON</button>
+      <button type="button" class="btn" id="libraryExportFile"><svg class="icon" aria-hidden="true"><use href="/icons.svg#upload" /></svg>导出 JSON</button>
+      <input id="libraryBackupFile" type="file" accept=".json,application/json" hidden />
+      <span>备份可能含访问凭据，请妥善保管。</span>
+    </div>
+    <div class="subscription-confirm" id="libraryBackupPreview" hidden>
+      <p id="libraryBackupDetails"></p>
+      <button type="button" class="btn btn-primary" id="libraryConfirmRestore">确认导入</button>
+      <button type="button" class="btn" id="libraryCancelRestore">取消</button>
+    </div>
+    <p class="library-status" id="librarySourceStatus" role="status"></p>
     <div id="librarySavedSources" class="saved-sources"></div>
     <form id="librarySourceForm" class="source-add-form"><h3>添加 / 更新订阅</h3><input class="input-box" id="librarySourceName" maxlength="80" aria-label="订阅名称" placeholder="名称（可选）" /><div class="library-source-row"><input class="input-box" id="librarySourceUrl" type="url" required aria-label="配置订阅地址" placeholder="TVBox 配置或 M3U / TXT / JSON 直播地址" autocomplete="off" /><button class="btn btn-primary" id="libraryImport" type="submit">保存并载入</button></div></form>
-    <p class="library-source-note" id="libraryCompatibility"></p><p class="library-status" id="librarySourceStatus" role="status"></p>
-    <div class="library-source-actions"><button type="button" class="btn" id="librarySiteSettings">站点设置</button><button type="button" class="btn" id="librarySiteBrowser">打开站点浏览器</button></div>
+    <p class="library-source-note" id="libraryCompatibility"></p>
+    <div class="library-source-actions" id="libraryVodActions"><button type="button" class="btn" id="librarySiteSettings">站点设置</button><button type="button" class="btn" id="librarySiteBrowser">打开站点浏览器</button></div>
     <div id="libraryRepositories" hidden></div>
     <details class="library-compatibility" id="libraryCompatibilityDetails" hidden><summary>查看待适配站点</summary><div id="libraryUnsupported"></div></details>
   </dialog>
@@ -316,12 +328,22 @@
   </section>
 
   <dialog class="app-dialog" id="settingsDialog" aria-labelledby="settingsTitle">
-    <div class="dialog-heading"><div><h2 id="settingsTitle">设备设置</h2></div><button class="icon-btn" id="btnCloseSettings" aria-label="关闭设备设置"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div>
+    <div class="dialog-heading">
+      <h2 id="settingsTitle"><svg class="icon" aria-hidden="true"><use href="/icons.svg#settings" /></svg>设备设置</h2>
+      <button class="icon-btn" id="btnCloseSettings" aria-label="关闭设备设置"><svg class="icon"><use href="/icons.svg#close" /></svg></button>
+    </div>
     <label class="field-label" for="deviceNameInput">大屏名称</label>
-    <div class="device-name-row"><input class="input-box" id="deviceNameInput" type="text" maxlength="40" placeholder="为大屏起个名字" /><button class="btn btn-primary" id="btnSaveName">保存</button></div>
+    <form class="device-name-row" id="deviceNameForm">
+      <input class="input-box" id="deviceNameInput" type="text" maxlength="40" placeholder="为大屏起个名字" aria-describedby="deviceNameStatus" />
+      <button class="btn btn-primary" id="btnSaveName" type="submit">保存</button>
+    </form>
+    <p class="field-hint" id="deviceNameStatus" role="status" hidden></p>
     <label class="field-label" for="ipSelect">连接网络</label>
-    <select class="input-box network-select" id="ipSelect" title="选择局域网网卡"></select>
-    <p class="field-hint">选择与手机处于同一 Wi-Fi 的网络地址。</p>
+    <div class="settings-network">
+      <svg class="icon" aria-hidden="true"><use href="/icons.svg#wifi" /></svg>
+      <select class="input-box network-select" id="ipSelect" title="选择局域网网卡" aria-describedby="networkHint"></select>
+    </div>
+    <p class="field-hint" id="networkHint" role="status">选择与手机在同一局域网的地址。</p>
     <section class="settings-updates" id="desktopUpdates" aria-labelledby="updatesTitle" hidden>
       <div class="settings-updates-row">
         <div><h3 id="updatesTitle">软件更新</h3><p class="field-hint" id="updateVersion"></p></div>
@@ -334,7 +356,22 @@
         <button class="text-button" id="btnUpdateRecheck" type="button" hidden>重新检查</button>
       </div>
     </section>
-    <div class="settings-tests"><h3>连接检测</h3><p>播放一段本地示例，检查播放器是否正常。</p><div class="quick-actions"><button class="btn" id="btnTestDlna">测试 DLNA</button><button class="btn" id="btnTestAirplay">测试 AirPlay</button></div></div>
+    <section class="settings-protocol" aria-labelledby="bilibiliCastLabel">
+      <div class="protocol-row">
+        <label id="bilibiliCastLabel" for="bilibiliCastEnabled">B站专用投屏<span class="chip">实验</span></label>
+        <button type="button" class="text-button" id="bilibiliAccount">B站账号</button>
+        <input type="checkbox" role="switch" id="bilibiliCastEnabled" aria-describedby="bilibiliCastHint" disabled />
+      </div>
+      <p class="field-hint" id="bilibiliCastHint" role="status"></p>
+    </section>
+    <section class="settings-tests" aria-labelledby="testsTitle">
+      <h3 id="testsTitle">连接检测</h3>
+      <p class="field-hint">播放本地示例，检查投屏是否正常。</p>
+      <div class="quick-actions">
+        <button class="btn" id="btnTestDlna"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cast" /></svg>测试 DLNA</button>
+        <button class="btn" id="btnTestAirplay"><svg class="icon" aria-hidden="true"><use href="/icons.svg#screen" /></svg>测试 AirPlay</button>
+      </div>
+    </section>
   </dialog>
 <dialog class="app-dialog subtitle-dialog" id="subtitleDialog" aria-labelledby="subtitleTitle" aria-busy="false">
   <div class="dialog-heading">

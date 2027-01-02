@@ -208,20 +208,55 @@ details[open] > summary .chevron { transform: rotate(90deg); }
 .dialog-heading .eyebrow { margin-bottom: 5px; }
 .dialog-heading h2 { font-size: 22px; }
 .field-label { display: block; color: var(--text-secondary); font-size: 12px; margin: 20px 0 8px; }
-.device-name-row { display: flex; gap: 8px; }
-.network-select { width: 100%; }
-.settings-tests { border-top: 1px solid var(--border-subtle); margin-top: 25px; padding-top: 22px; }
-.settings-updates { border-top: 1px solid var(--border-subtle); margin-top: 18px; padding-top: 14px; }
-.settings-updates-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.settings-updates-row h3 { font-size: 14px; }
-.settings-updates-row .field-hint { margin-top: 3px; }
-.settings-updates progress { width: 100%; height: 7px; margin-top: 10px; accent-color: var(--accent); }
-.settings-update-links { display: flex; flex-wrap: wrap; gap: 0 14px; }
-.settings-update-links .text-button { margin-top: 6px; }
-.settings-protocol { border-top: 1px solid var(--border-subtle); margin-top: 22px; padding-top: 18px; }
-.protocol-toggle { display: flex; align-items: center; gap: 9px; font-size: 13px; cursor: pointer; }
-.protocol-toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
-.settings-tests p { font-size: 12px; color: var(--text-secondary); margin: 6px 0 12px; }
+#settingsDialog { --inset: 22px; width: min(480px, calc(100vw - 28px)); padding: var(--inset); }
+#settingsDialog .dialog-heading { align-items: center; top: calc(-1 * var(--inset)); margin: -8px 0 16px; padding: 8px 0 12px; border-bottom: 1px solid var(--border-subtle); }
+#settingsTitle, .protocol-row, #bilibiliCastLabel, .settings-updates-row { display: flex; align-items: center; gap: 10px; }
+#settingsTitle { font-size: 19px; }
+#settingsTitle .icon { color: var(--accent); width: 21px; height: 21px; }
+#settingsDialog .btn { white-space: nowrap; padding-inline: 14px; }
+#settingsDialog h3, #bilibiliCastLabel { font-size: 14px; font-weight: 600; }
+#settingsDialog .field-label { margin: 14px 0 6px; font-size: 13px; font-weight: 500; color: var(--text-primary); }
+#settingsDialog .field-hint { display: block; font-size: 12px; margin-top: 6px; line-height: 1.6; color: var(--text-secondary); overflow-wrap: anywhere; }
+#settingsDialog .error, #desktopUpdates[data-tone="error"] #updateStatus { color: var(--danger); }
+#settingsDialog .input-box { height: 42px; padding-block: 8px; }
+.device-name-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }
+#btnSaveName { min-width: 74px; }
+#deviceNameInput[aria-invalid="true"] { border-color: var(--danger); }
+.settings-network { position: relative; }
+.settings-network .icon { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); width: 17px; height: 17px; color: var(--text-secondary); pointer-events: none; }
+#ipSelect { padding-left: 39px; text-overflow: ellipsis; }
+.settings-updates { margin-top: 16px; padding: 13px 15px; background: var(--surface-soft); border: 1px solid var(--border-subtle); border-radius: 13px; }
+.settings-updates-row { justify-content: space-between; }
+#settingsDialog #updateVersion { margin-top: 1px; font-variant-numeric: tabular-nums; }
+#btnUpdateAction { flex: none; }
+#desktopUpdates[data-tone="available"] { border-color: var(--accent-border); }
+#desktopUpdates[data-tone="available"] #updateStatus, #desktopUpdates[data-tone="busy"] #updateStatus { color: var(--accent); }
+#desktopUpdates[data-tone="busy"] #btnUpdateAction::before { content: ""; width: 12px; height: 12px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: update-spin .9s linear infinite; }
+@keyframes update-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { #desktopUpdates[data-tone="busy"] #btnUpdateAction::before { animation: none; } }
+.settings-updates progress { display: block; width: 100%; height: 6px; margin-top: 12px; accent-color: var(--primary); }
+.settings-update-links { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.settings-update-links .text-button, #bilibiliAccount { font-size: 12px; min-height: 30px; }
+.settings-protocol { margin-top: 16px; }
+#bilibiliCastLabel { cursor: pointer; gap: 7px; margin-right: auto; }
+#bilibiliCastLabel .chip { padding: 1px 6px; letter-spacing: normal; }
+#bilibiliCastEnabled { appearance: none; flex: none; width: 38px; height: 22px; border-radius: 12px; background: var(--text-muted); cursor: pointer; padding: 3px; }
+#bilibiliCastEnabled:checked { background: var(--primary); }
+#bilibiliCastEnabled::before { content: ""; display: block; width: 16px; height: 16px; background: white; border-radius: 50%; }
+#bilibiliCastEnabled:checked::before { transform: translateX(16px); }
+#bilibiliCastEnabled:disabled { opacity: .5; cursor: default; }
+@media (forced-colors: active) { #bilibiliCastEnabled { appearance: auto; } #bilibiliCastEnabled::before { display: none; } }
+.settings-tests { border-top: 1px solid var(--border-subtle); margin-top: 16px; padding-top: 16px; }
+.settings-tests .quick-actions { margin-top: 10px; }
+.settings-tests .icon { width: 17px; height: 17px; color: var(--accent); }
+@media (max-width: 420px) {
+  #settingsDialog { --inset: 15px; max-height: calc(100dvh - 18px); }
+  #settingsDialog .btn { padding-inline: 9px; gap: 5px; }
+  #btnSaveName { min-width: 64px; }
+  .settings-updates { padding: 12px; }
+  .protocol-row { gap: 8px; flex-wrap: wrap; }
+}
+@media (max-width: 359px) { .settings-tests .icon { display: none; } }
 .quick-actions { display: flex; gap: 10px; }
 .quick-actions .btn { flex: 1; }
 .shortcut-list > div { display: flex; justify-content: space-between; align-items: center; gap: 16px; padding: 11px 0; border-bottom: 1px solid var(--border-subtle); font-size: 12px; }

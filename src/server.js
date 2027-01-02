@@ -194,6 +194,15 @@ async function createAppServer(options = {}) {
   app.use('/api', proxyRouter);
 
   // JSON parser scoped to API routes (after AirPlay raw parsers)
+  // Full subscription documents may contain private URLs and request headers.
+  app.use(['/api/library/sources/export', '/api/library/sources/restore'], (req, res, next) => {
+    res.set('Cache-Control', 'no-store');
+    if (req.socket.remoteAddress !== req.socket.localAddress ||
+        (req.headers.origin && URL.parse(req.headers.origin)?.host !== req.headers.host)) {
+      return res.status(403).json({ error: '请在运行 MobileTV 的电脑上导入或导出备份。' });
+    }
+    next();
+  }, express.json({ limit: '17mb' }));
   app.use('/api', express.json({ limit: '2mb' }));
   const subtitles = new (require('./services/subtitles').Subtitles)({ dataDir: options.dataDir || DATA_DIR, ...(options.subtitlesRequest ? { request: options.subtitlesRequest } : {}), ...(options.subtitlesApiBase ? { apiBase: options.subtitlesApiBase } : {}) });
   app.use('/api/subtitles', require('./services/subtitleRouter').createSubtitleRouter(subtitles));

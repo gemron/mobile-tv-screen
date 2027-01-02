@@ -77,7 +77,71 @@ async function run() {
     await assert.rejects(restored.resume({ id: entry.id }), /不存在/);
     restored.collection.remove('history', undefined, true); assert.equal(restored.collection.summary().history.length, 0); assert.equal(restored.collection.summary().favorites.length, 3);
   } finally { await restored.close(); }
+  await checkIndependentSubscriptions(originBase);
   console.log('PASS: legacy migration, offline subscription switching, rename/removal, source-isolated favorites, persistent resume positions and live history');
+}
+
+async function checkIndependentSubscriptions(base) {
+  const dataDir = path.join(sandbox, 'split');
+  fs.mkdirSync(dataDir);
+  const file = path.join(dataDir, 'library-config.json');
+  const source = id => ({
+    id, url: base + '/source/' + id, baseUrl: base + '/' + id + '/index.json', name: id, importedAt: 123,
+    document: {
+      sites: [{ key: 'movie', name: id, type: 1, api: base + '/api' + id }],
+      lives: [{ name: '精选直播', channels: [{ name: '同名频道', urls: ['one.m3u8', 'two.m3u8'] }] }],
+    },
+  });
+  const tv = source('TV');
+  delete tv.document.sites;
+  fs.writeFileSync(file, JSON.stringify({ version: 2, activeId: 'TV', sources: [source('A'), source('B'), tv] }));
+  let app = new Library({ dataDir });
+  try {
+    assert.equal(app.sourceId, 'A');
+    assert.equal(app.liveId, 'TV');
+    const key = app.liveSources[0].key;
+    const [channel] = await app.channels(key);
+    assert.equal(channel.urls[1].url, base + '/TV/two.m3u8');
+    const play = await app.playLive({ sourceKey: key, channelId: channel.id, line: 1 });
+    app.selectSubscription('B', 'vod');
+    assert.equal(app.playbackSummary().sessionId, play.state.sessionId);
+    assert.equal(app.liveId, 'TV');
+    app.selectSubscription('A', 'live');
+    assert.equal(app.sourceId, 'B');
+    assert.equal((await app.channels(key))[0].urls[0].url, base + '/A/one.m3u8');
+    await app.resume({ id: app.collection.summary().history[0].id });
+    assert.equal(app.liveId, 'TV');
+    assert.equal(app.sourceId, 'B');
+    app.renameSource('A', '直播 A', 'live');
+    const vod = structuredClone(app.exportSubscriptions('vod'));
+    const live = structuredClone(app.exportSubscriptions('live'));
+    assert.equal(vod.sources.length, 2);
+    assert.equal(live.sources.length, 3);
+    assert.equal(vod.sources[0].name, 'A');
+    assert.ok(vod.sources.every(item => !item.document.lives));
+    assert.ok(live.sources.every(item => !item.document.sites));
+    const before = fs.readFileSync(file, 'utf8');
+    assert.throws(() => app.restoreSubscriptions('vod', live), /直播/);
+    const broken = structuredClone(live);
+    broken.sources[1].document.lives = [null];
+    assert.throws(() => app.restoreSubscriptions('live', broken), /无效/);
+    assert.equal(fs.readFileSync(file, 'utf8'), before);
+    await app.close();
+    app = new Library({ dataDir });
+    assert.equal(app.sourceId, 'B');
+    assert.equal(app.liveId, 'TV');
+    await app.close();
+    app = new Library({ dataDir: path.join(sandbox, 'blank') });
+    app.restoreSubscriptions('vod', vod);
+    const active = app.sourceId;
+    app.restoreSubscriptions('live', live);
+    app.restoreSubscriptions('live', live);
+    assert.equal(app.liveSubscriptions.length, 3);
+    assert.equal(app.sourceId, active);
+    assert.deepEqual(await app.channels(key), [channel]);
+    assert.equal(app.sites[0].name, 'B');
+  } finally { await app.close(); }
+  console.log('PASS: split subscriptions migrate and round-trip independent choices, cached channels and merged lines');
 }
 run().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
   await receiver?.close(); origin?.closeAllConnections(); if (origin) await new Promise(resolve => origin.close(resolve));

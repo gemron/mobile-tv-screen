@@ -8,11 +8,12 @@ const path = require('node:path');
 const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { promisify } = require('node:util');
-const { downloadFromNpm } = require('./npm-download');
+const { downloadFromNpm, mirror, npm } = require('./npm-download');
 const { targets, assetKind } = require('./release-target');
 
 const repo = 'gemron/mobile-tv-screen';
 const releasePage = 'https://github.com/' + repo + '/releases';
+const latestPage = releasePage + '/latest';
 const latestRelease = 'https://api.github.com/repos/' + repo + '/releases/latest';
 const assetHosts = new Set(['github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com']);
 const versionPattern = /^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/;
@@ -22,6 +23,7 @@ const maxPackage = 2 * 1024 ** 3;
 const run = promisify(execFile);
 
 class UpdateError extends Error {}
+class RequestError extends UpdateError {}
 
 function isInstalled(directory) {
   const entries = new Set(fs.readdirSync(directory).map(entry => entry.toLowerCase()));
@@ -37,7 +39,7 @@ function newer(candidate, current) {
   return false;
 }
 
-async function request(fetch, address, signal, asset = false) {
+async function request(fetch, address, signal, asset = false, method = 'GET') {
   for (let redirects = 0; redirects <= 4; redirects++) {
     const url = new URL(address);
     if (url.protocol !== 'https:' || url.username || url.password || url.port ||
@@ -45,7 +47,7 @@ async function request(fetch, address, signal, asset = false) {
       throw new UpdateError('更新地址校验失败，请重新检查。');
     }
     const response = await fetch(url.href, {
-      redirect: asset ? 'manual' : 'error', signal, credentials: 'omit',
+      method, redirect: asset ? 'manual' : 'error', signal, credentials: 'omit',
       headers: { Accept: asset ? '*/*' : 'application/vnd.github+json', 'User-Agent': 'MobileTV-Updater' },
     });
     if (response.ok) return response;
@@ -56,9 +58,9 @@ async function request(fetch, address, signal, asset = false) {
       continue;
     }
     if (response.status === 403 || response.status === 429) {
-      throw new UpdateError('GitHub 暂时限制了更新请求，请稍后重试。');
+      throw new RequestError('GitHub 暂时限制了更新请求，请稍后重试。');
     }
-    throw new UpdateError('GitHub 更新请求失败（HTTP ' + response.status + '）。');
+    throw new RequestError('GitHub 更新请求失败（HTTP ' + response.status + '）。');
   }
   throw new UpdateError('更新下载地址重定向次数过多。');
 }
@@ -86,18 +88,68 @@ function releaseAsset(assets, tag, name, limit) {
   return { name, url, size: asset.size, digest };
 }
 
-async function checkRelease(fetch, currentVersion, kind, target) {
-  const signal = AbortSignal.timeout(20000);
-  const response = await request(fetch, latestRelease, signal);
-  const release = JSON.parse(await readSmall(response, maxMetadata));
+function manifestEntries(manifest) {
+  const entries = [];
+  for (const line of manifest.toString('utf8').split(/\r?\n/)) {
+    const match = /^([a-f0-9]{64}) [ *](.+)$/i.exec(line);
+    if (match) entries.push({ digest: match[1].toLowerCase(), name: match[2] });
+  }
+  return entries;
+}
+
+// The public release redirect and its checksum file remain available when the API quota is exhausted.
+async function checkReleasePage(fetch, currentVersion, wanted, target) {
+  const signal = AbortSignal.timeout(15000);
+  const response = await fetch(latestPage, { redirect: 'manual', signal, credentials: 'omit' });
+  await response.body?.cancel();
+  const location = response.headers.get('location');
+  if (![301, 302, 303, 307, 308].includes(response.status) || !location) {
+    throw new RequestError('暂时无法获取版本信息，请稍后重试或前往发布页。');
+  }
+  const notesUrl = new URL(location, latestPage).href;
+  const tag = notesUrl.split('/').at(-1);
+  const version = tag.replace(/^v/, '');
+  if (notesUrl !== releasePage + '/tag/' + tag || !versionPattern.test(version)) {
+    throw new UpdateError('正式版地址校验失败，请重新检查。');
+  }
+  if (!newer(version, currentVersion)) return null;
+  const base = releasePage + '/download/' + tag + '/';
+  const url = base + 'SHA256SUMS.txt';
+  const manifest = await readSmall(await request(fetch, url, signal, true), maxMetadata);
+  const matches = manifestEntries(manifest).filter(item => assetKind(target, version, item.name) === wanted);
+  if (matches.length !== 1) throw new UpdateError('更新文件的校验信息缺失或重复，请稍后重新检查。');
+  const { digest, name } = matches[0];
+  const head = await request(fetch, base + name, signal, true, 'HEAD');
+  const size = Number(head.headers.get('content-length'));
+  if (!Number.isSafeInteger(size) || size < 1 || size > maxPackage) {
+    throw new UpdateError('无法确认更新文件大小，请稍后重新检查。');
+  }
+  return {
+    version, notesUrl,
+    asset: { name, url: base + name, size, digest },
+    sums: { url, size: manifest.length, digest: createHash('sha256').update(manifest).digest('hex') },
+  };
+}
+
+async function checkRelease(fetch, currentVersion, kind, target, onFallback) {
+  if (!versionPattern.test(currentVersion)) throw new UpdateError('当前版本号无效。');
+  const wanted = kind === 'installed' ? 'setup' : 'portable';
+  let release;
+  try {
+    const response = await request(fetch, latestRelease, AbortSignal.timeout(8000));
+    release = JSON.parse(await readSmall(response, maxMetadata));
+  } catch (error) {
+    if (error instanceof UpdateError && !(error instanceof RequestError)) throw error;
+    onFallback();
+    return checkReleasePage(fetch, currentVersion, wanted, target);
+  }
   const tag = release?.tag_name;
   const version = typeof tag === 'string' ? tag.replace(/^v/, '') : '';
-  if (release?.draft || release?.prerelease || !versionPattern.test(version) || !versionPattern.test(currentVersion)) {
+  if (release?.draft || release?.prerelease || !versionPattern.test(version)) {
     throw new UpdateError('GitHub 返回的正式版本信息无效。');
   }
   if (!newer(version, currentVersion)) return null;
   const assets = Array.isArray(release.assets) ? release.assets : [];
-  const wanted = kind === 'installed' ? 'setup' : 'portable';
   const name = assets.map(asset => asset?.name).filter(name => assetKind(target, version, name) === wanted).sort().at(-1);
   return {
     version, notesUrl: releasePage + '/tag/' + tag,
@@ -110,23 +162,21 @@ async function download(fetch, selected, kind, target, folder, onProgress) {
   const { asset, sums } = selected;
   const output = path.join(folder, asset.name);
   const partial = output + '.part';
-  if (asset.digest) {
-    onProgress(0, 'mirror');
-    let verified = false;
+  const registries = asset.digest ? [['mirror', mirror], ['npm', npm]] : [];
+  for (const [source, registry] of registries) {
+    onProgress(0, source);
     try {
       await downloadFromNpm({
-        fetch, version: selected.version, kind: kind === 'installed' ? 'setup' : 'portable', target,
+        fetch, registry, version: selected.version, kind: kind === 'installed' ? 'setup' : 'portable', target,
         size: asset.size, digest: asset.digest, destination: partial,
-        onProgress: progress => onProgress(progress, 'mirror'),
+        onProgress: progress => onProgress(progress, source),
       });
-      verified = true;
     } catch {
       await files.rm(partial, { force: true });
+      continue;
     }
-    if (verified) {
-      await files.rename(partial, output);
-      return { output, digest: asset.digest };
-    }
+    await files.rename(partial, output);
+    return { output, digest: asset.digest };
   }
   onProgress(0, 'github');
   const signal = AbortSignal.timeout(30 * 60 * 1000);
@@ -135,9 +185,8 @@ async function download(fetch, selected, kind, target, folder, onProgress) {
   if (manifest.length !== sums.size || (sums.digest && sums.digest !== manifestDigest)) {
     throw new UpdateError('校验清单完整性验证失败，请重新检查。');
   }
-  const entries = manifest.toString('utf8').split(/\r?\n/).map(line => /^([a-f0-9]{64}) [ *](.+)$/i.exec(line));
-  const matches = entries.filter(entry => entry?.[2] === asset.name);
-  const expected = matches[0]?.[1].toLowerCase();
+  const matches = manifestEntries(manifest).filter(entry => entry.name === asset.name);
+  const expected = matches[0]?.digest;
   if (matches.length !== 1 || (asset.digest && asset.digest !== expected)) {
     throw new UpdateError('更新包的 SHA-256 校验值缺失或不一致，请重新检查。');
   }
@@ -215,10 +264,10 @@ function createUpdater({ currentVersion, kind, target = 'win-x64', directory, fe
     pending = true;
     try {
       if (action === 'check') {
-        change({ phase: 'checking', latestVersion: null, size: null, error: null });
+        change({ phase: 'checking', checkSource: 'api', latestVersion: null, size: null, error: null });
         selected = executable = undefined;
         await discard();
-        selected = await checkRelease(fetch, currentVersion, kind, target);
+        selected = await checkRelease(fetch, currentVersion, kind, target, () => change({ checkSource: 'page' }));
         change(selected ? { phase: 'available', latestVersion: selected.version, size: selected.asset.size } : { phase: 'current' });
       } else if (action === 'download' && selected && !executable) {
         change({ phase: 'downloading', progress: 0, downloadSource: null, error: null });
@@ -250,8 +299,8 @@ function createUpdater({ currentVersion, kind, target = 'win-x64', directory, fe
     } catch (error) {
       if (!executable) await discard();
       const fallback = {
-        check: '无法检查更新，请确认网络可连接 GitHub 后重试。',
-        download: '无法完成下载或解压，请检查 GitHub 连接和可用磁盘空间。',
+        check: '暂时无法获取版本信息，请检查网络后重试。',
+        download: '下载或解压失败，请检查网络和可用磁盘空间。',
         apply: '无法启动更新，请稍后重试。',
       };
       change({
@@ -263,7 +312,7 @@ function createUpdater({ currentVersion, kind, target = 'win-x64', directory, fe
     }
     return status();
   }
-  return { status, perform, getNotesUrl: () => selected?.notesUrl };
+  return { status, perform, getNotesUrl: () => selected?.notesUrl || latestPage };
 }
 
 module.exports = { createUpdater, isInstalled };

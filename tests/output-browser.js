@@ -80,6 +80,7 @@ async function checkLibrary(tv, phone, screen, mp4) {
     await tv.click('#btnStopCast');
     await tv.wait('!document.body.classList.contains("casting-active")');
     await tv.click('[data-library-nav=live]');
+    await tv.evaluate('librarySourceUrl.value=' + JSON.stringify(site + '/config') + ';librarySourceForm.requestSubmit()');
     await tv.wait('document.querySelectorAll(".live-channel").length === 2');
     await tv.click('.live-channel');
     await tv.wait('MobileTVPlayerState()?.protocol === "Live" && !tvVideo.paused && tvVideo.currentTime > 0.3');

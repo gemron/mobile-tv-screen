@@ -42,10 +42,12 @@ function createLibraryRouter(options) {
   router.post('/browser/open', task(req => {const site=library.site(req.body?.siteKey);library.invalidateSiteCache(site.key);return library.browser.open(req.body?.verifyUrl||(site.adapter==='bili'?'https://www.bilibili.com/':site.api));}));
   router.get('/site/settings', task(req => library.siteSettings(req.query.site)));
   router.post('/site/settings', task(req => library.saveSiteSettings(req.body||{})));
-  router.post('/config', task(req => library.import(req.body?.url, req.body?.name)));
-  router.post('/sources/select', task(req => library.selectSource(req.body?.id)));
-  router.post('/sources/rename', task(req => library.renameSource(req.body?.id, req.body?.name)));
-  router.post('/sources/remove', task(req => library.removeSource(req.body?.id)));
+  router.post('/config', task(req => library.import(req.body?.url, req.body?.name, req.body?.kind)));
+  router.post('/sources/select', task(req => library.selectSubscription(req.body?.id, req.body?.kind)));
+  router.post('/sources/rename', task(req => library.renameSource(req.body?.id, req.body?.name, req.body?.kind)));
+  router.post('/sources/remove', task(req => library.removeSource(req.body?.id, req.body?.kind)));
+  router.post('/sources/export', task(req => library.exportSubscriptions(req.body?.kind)));
+  router.post('/sources/restore', task(req => library.restoreSubscriptions(req.body?.kind, req.body?.file)));
   router.get('/collection', task(() => library.collection.summary()));
   router.post('/favorites', task(req => library.favorite(req.body || {})));
   router.post('/collection/remove', task(req => library.collection.remove(req.body?.kind, req.body?.id, req.body?.clear === true)));

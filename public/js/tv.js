@@ -1468,13 +1468,17 @@
     }
   }
 
+  const networkHint = $('networkHint');
+  const defaultNetworkHint = networkHint.textContent;
   function updateDeviceUi(info) {
     if (!info) return;
     const { identity, primaryIp, interfaces, mobileUrl, qrDataUrl, history } = info;
     if (identity) {
       els.headerDeviceName.textContent = identity.deviceName;
       els.receiverName.textContent = identity.deviceName;
-      els.deviceNameInput.value = identity.deviceName;
+      const input = els.deviceNameInput;
+      if (!$('settingsDialog').open || input.value === input.defaultValue) input.value = identity.deviceName;
+      input.defaultValue = identity.deviceName;
       els.guideNameAndroid.textContent = identity.deviceName;
       els.guideNameApple.textContent = identity.deviceName;
     }
@@ -1487,9 +1491,13 @@
         const opt = document.createElement('option');
         opt.value = iface.address;
         opt.textContent = `${iface.address} (${iface.name})`;
-        if (iface.address === primaryIp) opt.selected = true;
+        if (iface.address === primaryIp) opt.defaultSelected = opt.selected = true;
         els.ipSelect.appendChild(opt);
       }
+      els.ipSelect.disabled = !interfaces.length;
+      if (!interfaces.length) els.ipSelect.add(new Option('未找到局域网地址', ''));
+      networkHint.textContent = interfaces.length ? defaultNetworkHint : '连接网络后，请重新打开设置。';
+      networkHint.classList.toggle('error', !interfaces.length);
     }
     if (mobileUrl) els.mobileUrlText.textContent = els.mobileUrlText.title = mobileUrl;
     if (typeof qrDataUrl === 'string') {
@@ -1959,29 +1967,71 @@
   }, 1000);
 
   // UI Event Listeners
-  els.btnSaveName.addEventListener('click', async () => {
-    const name = els.deviceNameInput.value.trim();
-    if (!name) return;
-    const res = await fetch('/api/device/name', {
+  async function saveDeviceSetting(field, value) {
+    const res = await fetch('/api/device/' + field, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ [field]: value }),
+      signal: AbortSignal.timeout(10000),
     });
-    if (res.ok) {
-      updateDeviceUi(await res.json());
-      window.MobileTVUI?.toast('大屏名称已保存');
+    if (!res.ok) throw new Error('Device setting rejected');
+    updateDeviceUi(await res.json());
+  }
+
+  const nameStatus = $('deviceNameStatus');
+  $('btnSettings').addEventListener('click', () => {
+    if (!els.btnSaveName.disabled) {
+      nameStatus.hidden = true;
+      els.deviceNameInput.removeAttribute('aria-invalid');
+    }
+    if (!els.ipSelect.value || networkHint.classList.contains('error')) refreshStatus();
+  });
+  els.deviceNameInput.addEventListener('input', () => {
+    nameStatus.hidden = true;
+    els.deviceNameInput.removeAttribute('aria-invalid');
+  });
+  $('deviceNameForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (els.btnSaveName.disabled) return;
+    const input = els.deviceNameInput;
+    const name = input.value.trim();
+    nameStatus.hidden = false;
+    nameStatus.classList.toggle('error', !name);
+    if (!name) {
+      nameStatus.textContent = '请输入大屏名称。';
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      return;
+    }
+    input.readOnly = els.btnSaveName.disabled = true;
+    nameStatus.textContent = '正在保存…';
+    try {
+      await saveDeviceSetting('name', name);
+      input.value = input.defaultValue;
+      nameStatus.textContent = '大屏名称已保存。';
+    } catch {
+      nameStatus.textContent = '保存失败，请检查连接后重试。';
+      nameStatus.classList.add('error');
+    } finally {
+      input.readOnly = els.btnSaveName.disabled = false;
     }
   });
 
   els.ipSelect.addEventListener('change', async () => {
-    const res = await fetch('/api/device/ip', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ip: els.ipSelect.value }),
-    });
-    if (res.ok) updateDeviceUi(await res.json());
+    const select = els.ipSelect;
+    select.disabled = true;
+    networkHint.classList.remove('error');
+    networkHint.textContent = '正在切换连接网络…';
+    try {
+      await saveDeviceSetting('ip', select.value);
+    } catch {
+      select.selectedIndex = Math.max(0, [...select.options].findIndex(option => option.defaultSelected));
+      networkHint.textContent = '网络切换失败，请检查连接后重试。';
+      networkHint.classList.add('error');
+    } finally {
+      select.disabled = !select.value;
+    }
   });
-
   const quickCastHint = $('quickCastHint');
   const defaultQuickCastHint = quickCastHint.textContent;
   els.quickUrlInput.addEventListener('input', () => {

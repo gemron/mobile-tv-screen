@@ -367,6 +367,25 @@ body.casting-active #libraryView { display: none; }
 .source-manager { width: min(700px, calc(100vw - 32px)); max-width: 700px; }
 .source-manager .dialog-heading { margin-bottom: 18px; }
 .source-manager h3 { font-size: 13px; font-weight: 600; }
+.source-manager .dialog-heading .field-hint { margin: 4px 0 0; }
+.subscription-files, .subscription-confirm { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+.subscription-files .btn, .subscription-confirm .btn, #libraryImport { white-space: nowrap; padding-inline: 12px; }
+.subscription-files .icon { width: 16px; height: 16px; color: var(--accent); }
+#libraryExportFile .icon { transform: rotate(180deg); }
+.subscription-files span { font-size: 12px; color: var(--text-muted); }
+.subscription-confirm { padding: 14px; background: var(--accent-soft); border: 1px solid var(--accent-border); border-radius: 12px; }
+.subscription-confirm p { width: 100%; font-size: 13px; overflow-wrap: anywhere; }
+#librarySourceStatus:empty, #librarySavedSources:empty { display: none; }
+#librarySourceStatus:not(:empty) { margin-bottom: 12px; overflow-wrap: anywhere; }
+#librarySourceStatus.error { color: var(--danger); }
+.saved-source.current { border-color: var(--accent-border); }
+.saved-source.current .saved-source-actions .btn:first-child { color: var(--accent); background: var(--accent-soft); opacity: 1; }
+@media (max-width: 480px) {
+  .source-manager { padding: 16px; }
+  .source-manager > .dialog-heading { top: -16px; }
+  .subscription-files .btn { flex: 1; gap: 5px; padding-inline: 6px; }
+  .subscription-files span { width: 100%; }
+}
 .source-add-form { display: grid; gap: 10px; padding-top: 18px; border-top: 1px solid var(--border-subtle); }
 .source-add-form input { min-width: 0; font-size: 12px; }
 .saved-sources { display: grid; gap: 10px; max-height: 280px; overflow: auto; margin-bottom: 18px; }

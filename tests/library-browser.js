@@ -265,8 +265,12 @@ async function run() {
   await browser.evaluate('document.getElementById("btnStopCast").click()');
   await browser.wait('!document.body.classList.contains("casting-active")');
   await browser.evaluate('document.querySelector("[data-library-nav=live]").click()');
+  await browser.wait('libraryChannelList.querySelector(".subscription-entry")');
+  await browser.evaluate(`librarySourceUrl.value=${JSON.stringify(originBase + '/config')};librarySourceForm.requestSubmit()`);
   await browser.wait('document.querySelectorAll(".live-channel").length===2');
   await browser.screenshot(path.join(screenshots, 'native-library-live.png'));
+  assert.ok(await browser.evaluate('!document.body.classList.contains("casting-active")'));
+  await browser.click('.live-channel');
   await browser.wait('window.MobileTVPlayerState()?.protocol==="Live" && MobileTVLibraryPlayback()?.title==="测试频道一" && tvVideo.currentTime>0.5 && !tvVideo.paused');
   const liveVolume = await browser.evaluate('MobileTVPlayerState().volume');
   await browser.key('ArrowDown'); await browser.wait('MobileTVLibraryPlayback()?.title==="测试频道二"');
@@ -480,7 +484,11 @@ async function run() {
   assert.equal((await fetch(base+'/api/library/config').then(response=>response.json())).sourceId,await browser.evaluate('returnSourceId'),'Return restores the original subscription after playing a favorite from another subscription');
   await browser.click('#libraryManageSources');await browser.wait('document.querySelectorAll(".saved-source").length===2');await browser.screenshot(path.resolve('data/ui-previews/library-source-manager.png'));await browser.click('#libraryCloseSources');
   await browser.evaluate('document.getElementById("librarySavedSource").selectedIndex=0;document.getElementById("librarySavedSource").dispatchEvent(new Event("change"))');await browser.wait('!document.getElementById("librarySavedSource").disabled && document.getElementById("librarySavedSource").selectedIndex===0');
-  await browser.click('[data-library-nav=live]');await browser.wait('MobileTVLibraryPlayback()?.kind==="live"');
+  await browser.click('[data-library-nav=live]');
+  await browser.wait('document.querySelectorAll(".live-channel").length===2 && !libraryLiveResume.hidden');
+  assert.ok(await browser.evaluate('!document.body.classList.contains("casting-active")'));
+  await browser.click('#libraryLiveResume');
+  await browser.wait('MobileTVLibraryPlayback()?.kind==="live"');
   await browser.evaluate('btnStopCast.click()'); await browser.wait('!document.body.classList.contains("casting-active")');
   await browser.wait('document.querySelectorAll(".live-channel").length===2');
   await browser.evaluate('libraryLiveSearch.value="02";libraryLiveSearch.dispatchEvent(new Event("input"))');
@@ -514,7 +522,10 @@ async function run() {
   await browser.evaluate('document.getElementById("libraryMatchStatus").value="upcoming";document.getElementById("libraryMatchStatus").dispatchEvent(new Event("change"))');await browser.wait('document.querySelectorAll(".schedule-match").length===1');assert.ok(await browser.evaluate('document.querySelector(".schedule-match").textContent.includes("Upcoming match")'));
   library.home = originalHome;
   console.log('PASS: compact header, persistent source switching, favorites/history, buffer track, outside-click dismissal, TV channel drawer/number tuning and verification actions');
-  await browser.click('[data-library-nav=live]');await browser.wait('MobileTVLibraryPlayback()?.title==="测试频道一"');
+  await browser.click('[data-library-nav=live]');
+  await browser.wait('document.querySelector(".live-channel") && !document.body.classList.contains("casting-active")');
+  await browser.click('#libraryLiveResume');
+  await browser.wait('MobileTVLibraryPlayback()?.title==="测试频道一"');
   await browser.evaluate('btnStopCast.click()');await browser.wait('!document.body.classList.contains("casting-active") && document.querySelector(".live-channel")');
   await browser.evaluate('if(libraryLiveFavorites.classList.contains("active"))libraryLiveFavorites.click();libraryLiveGroup.value="新闻";libraryLiveGroup.dispatchEvent(new Event("change"));libraryLiveSearch.value="测试";libraryLiveSearch.dispatchEvent(new Event("input"));libraryChannelList.style.paddingBottom="1000px";libraryChannelScroll.scrollTop=220;window.liveReturnScroll=libraryChannelScroll.scrollTop;window.liveReturnSource=libraryLiveSource.value;window.liveReturnButton=document.querySelector(".live-channel");liveReturnButton.click()');
   await browser.wait('MobileTVPlayerState()?.protocol==="Live" && tvVideo.currentTime>.5 && !tvVideo.paused');await browser.evaluate('btnStopCast.click()');

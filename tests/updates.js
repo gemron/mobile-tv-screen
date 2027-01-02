@@ -69,6 +69,63 @@ async function testDirectory(t) {
   return directory;
 }
 
+test('a limited or unreachable API falls back to the stable release and verifies the download', async t => {
+  const directory = await testDirectory(t);
+  const release = fixture();
+  const calls = [];
+  const fetch = async (url, options) => {
+    calls.push([url, options.method]);
+    if (url === latest) return new Response(null, { status: 403 });
+    if (url === page + '/latest') {
+      assert.equal(options.redirect, 'manual');
+      return Response.redirect(page + '/tag/' + tag);
+    }
+    if (url === cdn && options.method === 'HEAD') return new Response(null, { headers: { 'Content-Length': release.binary.size } });
+    return release.fetch(url);
+  };
+  const updater = createUpdater({ currentVersion: '1.9.9', kind: 'installed', directory, fetch });
+  const state = await updater.perform('check');
+  assert.equal(state.checkSource, 'page');
+  assert.equal(state.latestVersion, version);
+  assert.equal(state.size, release.binary.size);
+  assert.equal(updater.getNotesUrl(), page + '/tag/' + tag);
+  assert.ok(calls.some(([url, method]) => url === cdn && method === 'HEAD'));
+  assert.equal((await updater.perform('download')).phase, 'ready');
+  const current = createUpdater({ currentVersion: version, kind: 'installed', fetch: async (url, options) => {
+    if (url === latest) throw new TypeError('Network disconnected');
+    return fetch(url, options);
+  } });
+  assert.equal((await current.perform('check')).phase, 'current');
+  assert.equal(calls.at(-1)[0], page + '/latest');
+});
+
+test('release fallback rejects untrusted redirects, ambiguous files and invalid sizes, and can retry', async () => {
+  const notes = page + '/tag/' + tag;
+  let redirect = 'https://example.com/tag/' + tag;
+  let count = 1;
+  const fetch = async url => {
+    if (url === latest) return new Response(null, { status: 429 });
+    if (url === page + '/latest') return Response.redirect(redirect);
+    if (url.endsWith('/SHA256SUMS.txt')) return new Response((sha('x') + '  ' + portable + '\n').repeat(count));
+    if (url.endsWith('/' + portable)) return new Response(null, { headers: { 'Content-Length': '0' } });
+    throw new Error('Unexpected request ' + url);
+  };
+  const updater = createUpdater({ currentVersion: '1.9.9', kind: 'portable', fetch });
+  for (const invalid of [redirect, notes + '-beta.1', notes + '?extra']) {
+    redirect = invalid;
+    assert.match((await updater.perform('check')).error, /地址校验/);
+    assert.equal(updater.getNotesUrl(), page + '/latest');
+  }
+  redirect = notes;
+  count = 2;
+  assert.match((await updater.perform('check')).error, /校验信息/);
+  count = 1;
+  assert.match((await updater.perform('check')).error, /文件大小/);
+  redirect = page + '/tag/v1.9.9';
+  assert.equal((await updater.perform('check')).phase, 'current');
+  assert.equal(updater.status().error, null);
+});
+
 test('stable checks compare numeric versions and reject missing or unexpected assets', async () => {
   const { fetch, release, binary, calls } = fixture();
   const create = currentVersion => createUpdater({ currentVersion, kind: 'installed', fetch });
@@ -181,6 +238,19 @@ test('desktop uses a matching mirror asset and retries GitHub after a mirror mis
   await direct.perform('check');
   assert.equal((await direct.perform('download')).phase, 'ready');
   assert.equal(direct.status().downloadSource, 'mirror');
+  assert.ok(!release.calls.includes(cdn));
+
+  const registry = createUpdater({
+    currentVersion: '1.9.9', kind: 'installed', directory: path.join(directory, 'npm'),
+    fetch: async url => {
+      if (url.startsWith('https://registry.npmmirror.com/')) return new Response(null, { status: 404 });
+      if (url.startsWith('https://registry.npmjs.org/')) return new Response(mirrored);
+      return release.fetch(url);
+    },
+  });
+  await registry.perform('check');
+  assert.equal((await registry.perform('download')).phase, 'ready');
+  assert.equal(registry.status().downloadSource, 'npm');
   assert.ok(!release.calls.includes(cdn));
 
   mirrored = await npmPart(Buffer.alloc(body.length, 9));

@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { createHash } = require('crypto');
+const subscriptions = require('./subscriptions');
 const { resource } = require('./http');
 const { subscriptionResource } = require('./subscription-resource');
 const { decodeDocument, webUrl, cleanHeaders } = require('./format');
@@ -18,7 +18,7 @@ const { Cloud } = require('./cloud');
 const { Torrents } = require('./torrents');
 const { Collection } = require('./collection');
 
-const idFor = value => createHash('sha256').update(String(value)).digest('hex').slice(0, 16);
+const { idFor } = subscriptions;
 const failure = (message, status = 400) => Object.assign(new Error(message), { status });
 const CHANNEL_TTL = 5 * 60 * 1000;
 function waitForRequest(promise, signal) {
@@ -37,6 +37,7 @@ class Library {
     this.playTimeoutMs = Math.max(25, Math.min(120000, Number(playTimeoutMs) || 40000));
     this.file = path.join(dataDir, 'library-config.json');
     this.sources = []; this.sourceId = ''; this.collection = new Collection(dataDir);
+    this.liveSubscriptions = []; this.liveId = ''; this.liveConfig = null; this.liveRepositories = []; this.liveGeneration = 0;
     this.overridesFile = path.join(dataDir, 'library-overrides.json'); this.overrides = {};
     try { this.overrides = JSON.parse(fs.readFileSync(this.overridesFile, 'utf8')); } catch {}
     this.browser = new SourceBrowser(dataDir);
@@ -60,15 +61,18 @@ class Library {
     this.config = null; this.sites = []; this.liveSources = []; this.parsers = []; this.repositories = [];
     this.cache = new Map(); this.pending = new Map(); this.cacheBytes = 0; this.generation = 0; this.cloudGeneration = 0; this.playback = null; this.importController = null; this.playController = null;
     try {
-      const stored = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      if (stored.version === 2 && Array.isArray(stored.sources)) {
-        this.sources = stored.sources.filter(item => item && item.id && item.url && item.document).slice(0, 30);
-        const selected = this.sources.find(item => item.id === stored.activeId) || this.sources[0];
-        if (selected) { this.sourceId = selected.id; this.apply(selected.document, selected.baseUrl || selected.url, selected.importedAt); }
-      } else if (stored.version === 1 && stored.document && stored.url) {
-        this.sourceId = idFor(stored.url);
-        this.sources = [{ id: this.sourceId, url: stored.url, baseUrl: stored.url, name: new URL(stored.url).hostname, document: stored.document, importedAt: stored.importedAt }];
-        this.apply(stored.document, stored.url, stored.importedAt);
+      const stored = subscriptions.readSubscriptions(JSON.parse(fs.readFileSync(this.file, 'utf8')));
+      this.sources = stored.vod.sources;
+      this.liveSubscriptions = stored.live.sources;
+      for (const kind of subscriptions.kinds) {
+        const source = stored[kind].selected;
+        if (!source) continue;
+        try {
+          const prepared = this.prepareConfig(source.document, source.baseUrl || source.url, source.importedAt);
+          if (kind === 'live') this.liveId = source.id;
+          else this.sourceId = source.id;
+          this.activateConfig(prepared, null, kind);
+        } catch { /* A bad subscription must not disable the other library. */ }
       }
     } catch { /* A missing or invalid saved source does not stop casting. */ }
   }
@@ -119,52 +123,132 @@ class Library {
     return { config, sites, liveSources, parsers, repositories };
   }
 
-  activateConfig(prepared, keepController) {
-    Object.assign(this, prepared);
-    this.subtitles?.setSubscriptionToken(this.config.document.assrt);
-    this.adFilter?.setSubscription(this.config.document);
-    this.invalidateCache(() => true, '配置已切换，请重新选择');
-    this.generation++;
-    if (this.playController !== keepController) this.playController?.abort();
+  activateConfig(prepared, keepController, kind) {
+    if (kind !== 'vod') {
+      this.liveConfig = prepared.config;
+      this.liveSources = prepared.liveSources;
+      this.liveRepositories = prepared.repositories;
+      this.liveGeneration++;
+    }
+    if (kind !== 'live') {
+      this.config = prepared.config;
+      this.sites = prepared.sites;
+      this.parsers = prepared.parsers;
+      this.repositories = prepared.repositories;
+      this.subtitles?.setSubscriptionToken(this.config.document.assrt);
+      this.adFilter?.setSubscription(this.config.document);
+      this.generation++;
+    }
+    this.invalidateCache(key => !kind || key.startsWith('live:') === (kind === 'live'), '配置已切换，请重新选择');
+    if ((!kind || this.pendingPlayKind === kind) && this.playController !== keepController) this.playController?.abort();
   }
+
+  sourceList(kind) { return subscriptions.checkKind(kind) === 'live' ? this.liveSubscriptions : this.sources; }
+  selectedId(kind) { return kind === 'live' ? this.liveId : this.sourceId; }
 
   summary() {
-    return { sourceId: this.sourceId, sources: this.sources.map(({ id, url, name, importedAt }) => ({ id, url, name, importedAt })), url: this.config?.url || '', importedAt: this.config?.importedAt || null, sites: this.sites.map(({ key, name, type, supported, reason, implementation, searchable, discovery }) => ({ key, name, type, supported, reason, implementation, searchable, discovery: Boolean(discovery) })), lives: this.liveSources.map(({ key, name, supported, reason }) => ({ key, name, supported, reason })), parsers: this.parsers.map(({ key, name, type, supported, reason }) => ({ key, name, type, supported, reason })), repositories: this.repositories, implementation: 'nodejs' };
+    const list = items => items.map(({ id, url, name, importedAt }) => ({ id, url, name, importedAt }));
+    return {
+      sourceId: this.sourceId, sources: list(this.sources), url: this.config?.url || '', importedAt: this.config?.importedAt || null,
+      liveId: this.liveId, liveSubscriptions: list(this.liveSubscriptions), liveUrl: this.liveConfig?.url || '',
+      sites: this.sites.map(({ key, name, type, supported, reason, implementation, searchable, discovery }) => ({ key, name, type, supported, reason, implementation, searchable, discovery: Boolean(discovery) })),
+      lives: this.liveSources.map(({ key, name, supported, reason }) => ({ key, name, supported, reason })),
+      parsers: this.parsers.map(({ key, name, type, supported, reason }) => ({ key, name, type, supported, reason })),
+      repositories: this.repositories, liveRepositories: this.liveRepositories, implementation: 'nodejs',
+    };
   }
 
-  persistSources() {
+  persistSources(changes = {}) {
+    const data = {
+      version: 3, activeId: changes.vod?.selected?.id ?? this.sourceId, sources: changes.vod?.sources ?? this.sources,
+      liveId: changes.live?.selected?.id ?? this.liveId, liveSubscriptions: changes.live?.sources ?? this.liveSubscriptions,
+    };
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
-    fs.writeFileSync(this.file + '.tmp', JSON.stringify({ version: 2, activeId: this.sourceId, sources: this.sources }), { encoding: 'utf8', mode: 0o600 });
+    fs.writeFileSync(this.file + '.tmp', JSON.stringify(data), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(this.file + '.tmp', this.file);
+    this.sourceId = data.activeId; this.sources = data.sources;
+    this.liveId = data.liveId; this.liveSubscriptions = data.liveSubscriptions;
   }
-  savedSource(id) {
-    const source = this.sources.find(item => item.id === String(id));
+
+  savedSource(id, kind = 'vod') {
+    const source = this.sourceList(kind).find(item => item.id === String(id));
     if (!source) throw failure('保存的地址不存在，请重新添加', 404);
     return source;
   }
-  selectSource(id, prepared, keepController) {
-    const source = this.savedSource(id);
-    this.importController?.abort();
-    if (this.sourceId !== source.id) {
-      this.trackProgress(castState.getSnapshot()); this.collection.flush();
-      if (!prepared && this.playbackSummary()) castState.stop('Library');
-      this.playback = null;
-      this.activateConfig(prepared || this.prepareConfig(source.document, source.baseUrl || source.url, source.importedAt), keepController);
-      this.sourceId = source.id;
-      this.persistSources();
+
+  commitSubscriptions(changes, keepController) {
+    const updates = Object.entries(changes);
+    for (const [, change] of updates) {
+      const source = change.selected;
+      change.prepared ||= this.prepareConfig(source.document, source.baseUrl || source.url, source.importedAt);
+    }
+    this.persistSources(changes);
+    for (const [kind, change] of updates) {
+      if (this.playback?.kind === kind) {
+        this.trackProgress(castState.getSnapshot()); this.collection.flush();
+        if (!change.resuming && this.playbackSummary()) castState.stop('Library');
+        this.playback = null;
+      }
+      this.activateConfig(change.prepared, keepController, kind);
     }
     return this.summary();
   }
-  renameSource(id, name) {
-    const source = this.sources.find(item => item.id === String(id));
-    if (!source) throw failure('保存的地址不存在', 404);
-    name = String(name || '').trim(); if (!name || name.length > 80) throw failure('请输入 1–80 字的地址名称');
-    source.name = name; this.persistSources(); return this.summary();
+
+  selectSource(id, prepared, keepController, kind = 'vod') {
+    const selected = this.savedSource(id, kind);
+    this.importController?.abort();
+    if (this.selectedId(kind) === selected.id) return this.summary();
+    return this.commitSubscriptions({ [kind]: { selected, prepared, resuming: Boolean(prepared) } }, keepController);
   }
-  removeSource(id) {
-    if (!this.sources.some(item => item.id === String(id))) throw failure('保存的地址不存在', 404);
-    if (this.sourceId === id) throw failure('请先切换到其他地址，再移除此地址');
-    this.sources = this.sources.filter(item => item.id !== id); this.persistSources(); return this.summary();
+
+  selectSubscription(id, kind) {
+    if (kind !== undefined) return this.selectSource(id, null, null, kind);
+    // Older clients used one selector for both parts of a mixed subscription.
+    this.importController?.abort();
+    const changes = {};
+    for (const scope of subscriptions.kinds) {
+      const selected = this.sourceList(scope).find(source => source.id === id);
+      if (selected && this.selectedId(scope) !== id) changes[scope] = { selected };
+    }
+    if (Object.keys(changes).length) return this.commitSubscriptions(changes);
+    if (!id || (id !== this.liveId && id !== this.sourceId)) throw failure('保存的地址不存在，请重新添加', 404);
+    return this.summary();
+  }
+
+  renameSource(id, name, kind = 'vod') {
+    this.savedSource(id, kind);
+    name = String(name || '').trim();
+    if (!name || name.length > 80) throw failure('请输入 1–80 字的地址名称');
+    const sources = this.sourceList(kind).map(item => item.id === id ? { ...item, name } : item);
+    this.persistSources({ [kind]: { sources } });
+    return this.summary();
+  }
+
+  removeSource(id, kind = 'vod') {
+    this.savedSource(id, kind);
+    if (this.selectedId(kind) === id) throw failure('请先切换到其他地址，再移除此地址');
+    const sources = this.sourceList(kind).filter(item => item.id !== id);
+    this.persistSources({ [kind]: { sources } });
+    return this.summary();
+  }
+
+  exportSubscriptions(kind) {
+    return subscriptions.backup(kind, this.sourceList(kind), this.selectedId(kind));
+  }
+
+  restoreSubscriptions(kind, file) {
+    const change = subscriptions.restore(kind, this.sourceList(kind), file);
+    // Check the whole backup before changing either the file or the current player.
+    for (const source of change.sources) {
+      if (this.sourceList(kind).includes(source)) continue;
+      const prepared = this.prepareConfig(source.document, source.baseUrl || source.url, source.importedAt);
+      if (!prepared.repositories.length && !(kind === 'live' ? prepared.liveSources.length : prepared.sites.length)) {
+        throw failure('订阅备份中没有有效配置');
+      }
+      if (source === change.selected) change.prepared = prepared;
+    }
+    this.importController?.abort();
+    return this.commitSubscriptions({ [kind]: change });
   }
 
   siteSettings(key) {
@@ -187,11 +271,11 @@ class Library {
     fs.mkdirSync(path.dirname(this.overridesFile),{recursive:true});
     fs.writeFileSync(this.overridesFile+'.tmp',JSON.stringify(overrides),{encoding:'utf8',mode:0o600});fs.renameSync(this.overridesFile+'.tmp',this.overridesFile);
     this.overrides = overrides;
-    if(this.config)this.apply(this.config.document,this.config.url,this.config.importedAt);
+    if (this.config) this.activateConfig(this.prepareConfig(this.config.document, this.config.url, this.config.importedAt), null, 'vod');
     return this.siteSettings(siteKey);
   }
 
-  async import(address, name) {
+  async import(address, name, kind) {
     const url = webUrl(address);
     this.importController?.abort();
     const controller = this.importController = new AbortController();
@@ -204,23 +288,21 @@ class Library {
       if (Array.isArray(document)) document = { lives: [{ name: '直播列表', channels: document }] };
     }
     if (controller !== this.importController || controller.signal.aborted) throw failure('已被新的配置导入替代', 409);
-    // Validate using an independent instance before replacing a working source.
-    const staging = Object.create(Library.prototype);
-    staging.cache = new Map(); staging.pending = new Map(); staging.cacheBytes = 0; staging.generation = 0;
-    staging.apply(document, response.url || url);
-    // Reuse a standalone playlist once imported, keeping just its URL in the saved configuration.
-    const channels = directLive && staging.liveSources[0]?.supported ? parseLive(response.text, response.url || url) : null;
-    const existing = this.sources.find(item => item.url === url || item.baseUrl === url), id = existing?.id || idFor(url), importedAt = Date.now();
-    if (!existing && this.sources.length >= 30) throw failure('最多保存 30 个地址，请先移除不用的地址');
-    this.trackProgress(castState.getSnapshot()); this.collection.flush();
-    if (this.playbackSummary()) castState.stop('Library');
-    const source = { id, url, baseUrl: response.url || url, importedAt, document, name: String(name || existing?.name || new URL(url).hostname).trim().slice(0, 80) };
-    this.sources = [...this.sources.filter(item => item.id !== id), source]; this.sourceId = id;
-    this.persistSources();
-    this.apply(document, response.url || url, importedAt);
-    if (channels?.length) this.storeCache('live:' + this.liveSources[0].key, CHANNEL_TTL, channels);
-    this.playback = null;
-    return this.summary();
+    const baseUrl = response.url || url;
+    const channels = directLive ? parseLive(response.text, baseUrl) : null;
+    const changes = {};
+    // Legacy clients can still submit a combined TVBox document without specifying a tab.
+    for (const scope of kind === undefined ? subscriptions.kinds : [subscriptions.checkKind(kind)]) {
+      if (kind === undefined && !subscriptions.part(document, scope)) continue;
+      const current = this.sourceList(scope);
+      const original = current.find(item => item.url === url || item.baseUrl === url)?.url || url;
+      const source = { id: idFor(original), url: original, baseUrl, document, name };
+      changes[scope] = subscriptions.merge(scope, current, [source], source.id);
+    }
+    if (!Object.keys(changes).length) throw failure('未找到点播站点、直播列表或配置仓');
+    const summary = this.commitSubscriptions(changes);
+    if (channels?.length && changes.live) this.storeCache('live:' + this.liveSources[0].key, CHANNEL_TTL, channels);
+    return summary;
   }
 
   site(key, sites = this.sites) {
@@ -336,7 +418,7 @@ class Library {
     const cacheKey = 'live:' + key;
     if (refresh) this.invalidateCache(name => name === cacheKey);
     const load = async upstream => {
-      const response = source.channels ? { text: JSON.stringify(source.channels), url: (prepared || this).config.url } : await subscriptionResource(source.url, { headers: source.headers, signal: upstream }, this.fetchResource);
+      const response = source.channels ? { text: JSON.stringify(source.channels), url: (prepared?.config || this.liveConfig).url } : await subscriptionResource(source.url, { headers: source.headers, signal: upstream }, this.fetchResource);
       const channels = parseLive(response.text, response.url, source.headers);
       if (!channels.length && /^#EXTM3U\b/i.test(response.text.trim()) && !/^#EXTINF:/mi.test(response.text)) {
         throw new Error('来源只返回了 M3U 列表头，没有频道。请稍后刷新或切换直播源。');
@@ -358,7 +440,7 @@ class Library {
     if (this.playback?.historyId && state.sessionId === this.playback.sessionId && !['IDLE', 'STOPPED'].includes(state.status)) this.collection.progress(this.playback.historyId, state);
   }
   async favorite(selection) {
-    const sourceId = this.sourceId;
+    const sourceId = this.selectedId(selection.kind);
     let item;
     if (selection.kind === 'live') {
       const channel = (await this.channels(selection.sourceKey)).find(item => item.id === selection.channelId);
@@ -368,15 +450,15 @@ class Library {
       const video = await this.detail(selection.siteKey, selection.vodId);
       item = { kind: 'vod', sourceId, siteKey: selection.siteKey, vodId: video.id, title: video.title, picture: video.picture };
     }
-    if (sourceId !== this.sourceId) throw failure('地址已切换，请重新收藏', 409);
+    if (sourceId !== this.selectedId(selection.kind)) throw failure('地址已切换，请重新收藏', 409);
     return this.collection.favorite(item, selection.saved);
   }
   async resume({ id, favorite = false }, { signal } = {}) {
     signal?.throwIfAborted();
     const item = this.collection.data[favorite ? 'favorites' : 'history'].find(item => item.id === id);
     if (!item) throw failure('记录不存在', 404);
-    const source = this.savedSource(item.sourceId);
-    const prepared = source.id !== this.sourceId
+    const source = this.savedSource(item.sourceId, item.kind);
+    const prepared = source.id !== this.selectedId(item.kind)
       ? this.prepareConfig(source.document, source.baseUrl || source.url, source.importedAt) : null;
     const options = { signal, prepared, sourceId: source.id };
     if (item.kind === 'live') return this.playLive({ sourceKey: item.sourceKey, channelId: item.channelId }, options);
@@ -407,6 +489,7 @@ class Library {
     const initial = castState.getSnapshot();
     if (sessionId != null && (Number(sessionId) !== initial.sessionId || !initial.url)) throw failure('播放已切换，本次操作已取消', 409);
     this.playController?.abort();
+    this.pendingPlayKind = 'vod';
     const controller = this.playController = new AbortController(), generation = this.generation, cloudGeneration = this.cloudGeneration;
     const abort = () => controller.abort(signal.reason);
     signal?.addEventListener('abort', abort, { once: true });
@@ -507,7 +590,8 @@ class Library {
   async playLive({ sourceKey, channelId, line = 0 }, { signal, sourceId, prepared } = {}) {
     signal?.throwIfAborted();
     this.playController?.abort();
-    const controller = this.playController = new AbortController(), generation = this.generation;
+    this.pendingPlayKind = 'live';
+    const controller = this.playController = new AbortController(), generation = this.liveGeneration;
     const initial = castState.getSnapshot();
     const request = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
     let channels;
@@ -515,7 +599,7 @@ class Library {
       channels = await this.channels(sourceKey, false, request, prepared);
       signal?.throwIfAborted();
       const current = castState.getSnapshot();
-      if (generation !== this.generation || controller !== this.playController ||
+      if (generation !== this.liveGeneration || controller !== this.playController ||
           initial.sessionId !== current.sessionId || (initial.url && !current.url)) {
         throw failure('已被新的播放操作替代', 409);
       }
@@ -525,12 +609,12 @@ class Library {
     const channel = channels.find(item => item.id === channelId), selected = channel?.urls[Number(line)];
     if (!selected) throw failure('频道或播放线路不存在');
     if (prepared) {
-      this.selectSource(sourceId, prepared);
+      this.selectSource(sourceId, prepared, null, 'live');
       this.storeCache('live:' + sourceKey, CHANNEL_TTL, channels);
     } else this.trackProgress(castState.getSnapshot());
     const state = castState.setMedia({ url: mediaHeaders.mediaUrl(selected.url, selected.headers), protocol: 'Live', mediaType: 'video', metadata: { title: channel.name, artist: channel.group, artwork: channel.logo, mimeType: /^https?:/i.test(selected.url) ? catalog.mediaHint(selected.url) : '', isLive: true }, clientName: '电脑独立直播', autoPlay: true });
-    const entry = this.collection.record({ kind: 'live', sourceId: this.sourceId, sourceKey, channelId, title: channel.name, picture: channel.logo, group: channel.group });
-    this.playback = { kind: 'live', sourceId: this.sourceId, historyId: entry.id, title: channel.name, sourceKey, channelId, channelLine: Number(line), channels: channels.map(item => ({ id: item.id, name: item.name, group: item.group, lines: item.urls.length })), sessionId: state.sessionId };
+    const entry = this.collection.record({ kind: 'live', sourceId: this.liveId, sourceKey, channelId, title: channel.name, picture: channel.logo, group: channel.group });
+    this.playback = { kind: 'live', sourceId: this.liveId, historyId: entry.id, title: channel.name, sourceKey, channelId, channelLine: Number(line), channels: channels.map(item => ({ id: item.id, name: item.name, group: item.group, lines: item.urls.length })), sessionId: state.sessionId };
     return { state, playback: this.playbackSummary() };
   }
 

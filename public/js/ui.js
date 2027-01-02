@@ -109,15 +109,52 @@
     const dialog = $(id);
     if (dialog && !dialog.open) dialog.showModal();
   };
-  let biliToggle,biliHint,biliEnabled=false;
-  const tests=$('settingsDialog')?.querySelector('.settings-tests');
-  if(tests){
-    const section=document.createElement('div'),label=document.createElement('label');section.className='settings-protocol';label.className='protocol-toggle';
-    biliToggle=document.createElement('input');biliToggle.type='checkbox';biliToggle.id='bilibiliCastEnabled';biliToggle.disabled=true;label.append(biliToggle,document.createTextNode('B站专用投屏（实验）'));
-    biliHint=document.createElement('p');biliHint.className='field-hint';biliHint.id='bilibiliCastHint';biliHint.textContent='支持画质切换、弹幕和分集连播；可用画质取决于视频和账号权限。';const login=document.createElement('button');login.type='button';login.className='btn';login.id='bilibiliAccount';login.textContent='B站账号';login.addEventListener('click',()=>{$('settingsDialog').close();document.dispatchEvent(new CustomEvent('mobiletv-accounts',{detail:{provider:'bili'}}));});section.append(label,biliHint,login);tests.before(section);
-    biliToggle.addEventListener('change',async()=>{biliToggle.disabled=true;try{const response=await fetch('/api/bilibili-cast',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({enabled:biliToggle.checked})}),value=await response.json();if(!response.ok)throw new Error(value.error||'未能修改接收设置');biliEnabled=value.enabled;biliHint.textContent=value.active?'接收已开启，在B站投屏列表查找“我的小电视”。支持画质切换、弹幕和分集连播。':'实验接收已关闭。';}catch(error){biliToggle.checked=biliEnabled;biliHint.textContent=error.message;}finally{biliToggle.disabled=false;}});
+  const biliToggle = $('bilibiliCastEnabled');
+  const biliHint = $('bilibiliCastHint');
+  let biliEnabled = false;
+  let biliPending = false;
+  async function refreshBiliCast(save = false) {
+    if (!biliToggle || biliPending) return;
+    biliPending = true;
+    biliToggle.disabled = true;
+    biliHint.classList.remove('error');
+    biliHint.textContent = save ? '正在保存设置…' : '正在读取投屏设置…';
+    try {
+      const response = await fetch('/api/bilibili-cast', {
+        signal: AbortSignal.timeout(10000),
+        ...(save ? {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ enabled: biliToggle.checked }),
+        } : {}),
+      });
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error || '');
+      biliEnabled = value.enabled;
+      biliToggle.checked = biliEnabled;
+      biliToggle.disabled = false;
+      biliHint.classList.toggle('error', Boolean(value.lastError));
+      biliHint.textContent = value.lastError ? '接收未就绪：' + value.lastError : value.active
+        ? '已开启，在 B 站投屏列表选择“我的小电视”。'
+        : '已关闭。开启后支持画质切换、弹幕和分集连播。';
+    } catch (error) {
+      biliToggle.disabled = !save;
+      biliToggle.checked = biliEnabled;
+      biliHint.classList.add('error');
+      biliHint.textContent = save ? (error.message.startsWith('B站') ? error.message : '投屏设置未保存，请重试。')
+        : '无法读取投屏设置，请重新打开设置。';
+    } finally {
+      biliPending = false;
+    }
   }
-  bind('btnSettings', async() => {openDialog('settingsDialog');if(biliToggle)try{const response=await fetch('/api/bilibili-cast');if(!response.ok)throw new Error('重启 MobileTV 后可使用该功能');const value=await response.json();biliEnabled=value.enabled;biliToggle.checked=biliEnabled;biliToggle.disabled=false;biliHint.textContent=value.lastError?'实验接收未就绪：'+value.lastError:value.active?'接收已开启，在B站查找“我的小电视”。画质取决于视频和账号权限。':'支持画质切换、弹幕和分集连播；按需开启。';}catch(error){biliHint.textContent=error.message;}});
+  bind('bilibiliAccount', () => {
+    $('settingsDialog').close();
+    document.dispatchEvent(new CustomEvent('mobiletv-accounts', { detail: { provider: 'bili' } }));
+  });
+  biliToggle?.addEventListener('change', () => refreshBiliCast(true));
+  bind('btnSettings', () => {
+    openDialog('settingsDialog');
+    refreshBiliCast();
+  });
   bind('btnCloseSettings', () => $('settingsDialog').close());
   bind('changeNetwork', () => {
     $('btnSettings').click();
@@ -283,6 +320,5 @@
       $('quickUrlInput').focus();
     }
     if (event.key === 'Enter' && event.target === $('quickUrlInput')) { event.preventDefault(); $('btnQuickCast').click(); }
-    if (event.key === 'Enter' && event.target === $('deviceNameInput')) { event.preventDefault(); $('btnSaveName').click(); }
   });
 })();

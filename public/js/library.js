@@ -36,11 +36,13 @@
   async function restoreBrowseView(view, epoch) {
     const current = () => !state.playerVisible && state.viewEpoch === epoch;
     // A fast return may beat the config fetch for a cross-subscription resume.
-    const sourceChanged = (view.playbackSource || state.config?.sourceId) !== view.saved.config?.sourceId;
-    if (sourceChanged && view.saved.config?.sourceId) {
+    const kind = view.playbackKind || sourceKind();
+    const previousId = selectedSourceId(kind, view.saved.config);
+    const sourceChanged = (view.playbackSource || selectedSourceId(kind)) !== previousId;
+    if (sourceChanged && previousId) {
       $('libraryView').inert = true;
       try {
-        const config = await api('/sources/select', { id: view.saved.config.sourceId });
+        const config = await api('/sources/select', { id: previousId, kind });
         if (!current()) return;
         renderConfig(config); view.saved.config = config;
       } catch (error) { if (current()) toast(error.message); return; }
@@ -48,6 +50,7 @@
     }
     if (!current()) return;
     Object.assign(state, view.saved);
+    renderSourceControls();
     $('librarySite').value = state.site; $('libraryLiveSource').value = state.liveSource;
     $('librarySearch').value = view.search; $('librarySearchAll').checked = view.all;
     $('libraryLiveSearch').value = view.liveSearch; $('libraryLiveGroup').value = view.liveGroup;
@@ -153,7 +156,7 @@
     use.setAttribute('href', '/icons.svg#' + (live ? 'screen' : 'play'));
     icon.append(use);
     const content = node('div', 'library-setup-content');
-    const configured = Boolean(state.config?.url);
+    const configured = Boolean(selectedSourceId(live ? 'live' : 'vod'));
     const other = live ? state.site : state.liveSource;
     const label = live ? '直播源' : '影视片源';
     content.append(icon, node('h2', '', configured ? '当前订阅没有可用的' + label : '添加' + label));
@@ -201,8 +204,11 @@
     if (state.keyword) $('libraryFilters').hidden = true;
   }
 
-  function setMode(mode, tuneIn = false) {
-    if (state.mode !== mode) begin();
+  function setMode(mode) {
+    if (state.mode !== mode) {
+      begin();
+      $('librarySourceName').value = '';
+    }
     state.mode = mode;
     window.MobileTVUI?.updateTitle?.({ section: ({ cast: '投屏', vod: '影视片库', live: '直播电视', music: '音乐' })[mode] || 'MobileTV' });
     $('standbyView').hidden = mode !== 'cast'; $('libraryView').hidden = mode === 'cast' || mode === 'music';
@@ -214,35 +220,80 @@
     state.shelf = 'browse'; renderShelf();
     if (mode === 'cast' || mode === 'music') return;
     $('libraryTitle').textContent = mode === 'live' ? '直播电视' : '影视片库';
-    if (mode === 'live' && tuneIn) enterTelevision();
-    else if (mode === 'live') loadChannels();
+    renderSourceControls();
+    if (mode === 'live') loadChannels();
     else loadHome();
   }
 
-  function renderConfig(config) {
-    state.config = config; $('librarySourceUrl').value = config.url || '';
-    $('librarySavedSource').hidden = !config.sources?.length;
-    $('librarySiteSettings').disabled = $('librarySiteBrowser').disabled = !config.sites.some(site => site.supported);
-    $('librarySavedSource').replaceChildren(...(config.sources?.length ? config.sources.map(item => option(item.id, item.name)) : [option('', '添加订阅地址')]));
-    $('librarySavedSource').value = config.sourceId || '';
-    $('librarySavedSource').title = $('librarySavedSource').selectedOptions[0]?.textContent || '';
+  function sourceKind() { return state.mode === 'live' ? 'live' : 'vod'; }
+  function selectedSourceId(kind = sourceKind(), config = state.config) {
+    return kind === 'live' ? config?.liveId : config?.sourceId;
+  }
+  function savedSources(kind = sourceKind()) {
+    return (kind === 'live' ? state.config?.liveSubscriptions : state.config?.sources) || [];
+  }
+
+  function renderSourceControls() {
+    const config = state.config;
+    if (!config) return;
+    const live = sourceKind() === 'live', label = live ? '直播' : '点播';
+    const sources = savedSources(), selector = $('librarySavedSource');
+    const active = selectedSourceId();
+    $('librarySourceLabel').textContent = label + '订阅';
+    selector.setAttribute('aria-label', label + '订阅地址');
+    selector.hidden = !sources.length;
+    selector.replaceChildren(...sources.map(item => option(item.id, item.name)));
+    selector.value = active || '';
+    selector.title = selector.selectedOptions[0]?.textContent || '';
+    const manage = $('libraryManageSources');
+    manage.title = label + '订阅管理';
+    manage.setAttribute('aria-label', manage.title);
+    manage.querySelector('span').textContent = live ? '直播源管理' : '片源管理';
+    $('librarySourcesTitle').textContent = manage.title;
+    $('librarySourceScope').textContent = live ? '直播订阅和线路独立保存。' : '点播订阅和站点配置独立保存。';
+    $('librarySourceUrl').value = sources.find(item => item.id === active)?.url || '';
+    $('librarySourceUrl').placeholder = live ? 'M3U、TXT 或 JSON 直播订阅地址' : 'TVBox 或兼容点播订阅地址';
+    $('librarySourceUrl').setAttribute('aria-label', label + '订阅网址');
+    $('libraryExportFile').disabled = !sources.length;
+    $('libraryVodActions').hidden = live;
+    $('libraryCompatibilityDetails').hidden = live || !config.sites.some(site => !site.supported);
+    $('libraryCompatibility').textContent = live
+      ? (active ? '当前订阅有 ' + config.lives.length + ' 组直播源' : '支持 M3U、TXT 和 JSON 直播列表')
+      : (active ? config.sites.length + ' 个站点 · ' + config.sites.filter(site => site.supported).length + ' 个已接入' : '支持 TVBox 配置和兼容点播接口');
+    const repositories = live ? config.liveRepositories : config.repositories;
+    $('libraryRepositories').replaceChildren();
+    $('libraryRepositories').hidden = !repositories?.length;
+    for (const item of repositories || []) {
+      const button = node('button', 'btn', item.name);
+      button.type = 'button';
+      button.addEventListener('click', () => importSource(item.url));
+      $('libraryRepositories').append(button);
+    }
     renderSavedSources();
+  }
+
+  function renderConfig(config) {
+    const liveChanged = state.config?.liveId !== config.liveId;
+    const vodChanged = state.config?.sourceId !== config.sourceId;
+    state.config = config;
+    renderSourceControls();
+    $('librarySiteSettings').disabled = $('librarySiteBrowser').disabled = !config.sites.some(site => site.supported);
     const supported = config.sites.filter(site => site.supported);
-    $('libraryCompatibility').textContent = config.url ? `${config.sites.length} 个条目 · ${supported.length} 个已接入 · ${config.lives.length} 组直播（可播性取决于源与账号）` : '支持 TVBox 配置、通用点播接口与 M3U / TXT / JSON 直播列表';
     const siteSelect = $('librarySite'); siteSelect.replaceChildren();
     for (const site of [...supported, ...config.sites.filter(item => !item.supported)]) siteSelect.append(option(site.key, site.name + (site.supported ? '' : '（待适配）'), !site.supported));
-    state.site = supported.some(item => item.key === state.site) ? state.site : supported[0]?.key || ''; siteSelect.value = state.site;
-    $('librarySearchAll').checked = Boolean(supported.find(item => item.key === state.site)?.discovery);
+    state.site = !vodChanged && supported.some(item => item.key === state.site) ? state.site : supported[0]?.key || ''; siteSelect.value = state.site;
+    if (vodChanged) $('librarySearchAll').checked = Boolean(supported.find(item => item.key === state.site)?.discovery);
     const liveSelect = $('libraryLiveSource'); liveSelect.replaceChildren();
     for (const source of config.lives) liveSelect.append(option(source.key, source.name + (source.supported ? '' : '（待适配）'), !source.supported));
+    if (liveChanged) {
+      state.liveSource = '';
+      try { state.liveSource = localStorage.getItem('mobiletv-live-list-' + config.liveId) || ''; } catch {}
+    }
     state.liveSource = config.lives.some(item => item.key === state.liveSource && item.supported) ? state.liveSource : config.lives.find(item => item.supported)?.key || ''; liveSelect.value = state.liveSource;
     updateLiveResume();
     $('libraryParser').replaceChildren(option('', '自动 / 直链播放'), ...config.parsers.map(item => option(item.key, item.name + (item.supported === false ? '（待移植）' : item.type === 0 ? '（网页）' : '（JSON）'),item.supported===false)));
     const pending = config.sites.filter(site => !site.supported);
     $('libraryUnsupported').replaceChildren(...pending.map(site => { const row = node('div', 'compatibility-row'); row.append(node('strong', '', site.name), node('span', '', site.reason)); return row; }));
-    $('libraryCompatibilityDetails').hidden = !pending.length;
-    $('libraryRepositories').replaceChildren(); $('libraryRepositories').hidden = !config.repositories.length;
-    for (const item of config.repositories) { const button = node('button', 'btn', item.name); button.type = 'button'; button.addEventListener('click', () => importSource(item.url)); $('libraryRepositories').append(button); }
   }
 
   function importSource(url, name = $('librarySourceName').value.trim()) {
@@ -257,7 +308,9 @@
     state.changingSubscription = true;
     const dialog = $('librarySourcesDialog');
     const feedback = $('librarySourceStatus');
-    const controls = [$('librarySavedSource'), $('libraryImport'), ...document.querySelectorAll('.subscription-entry button')];
+    const kind = sourceKind();
+    const controls = [$('librarySavedSource'), $('libraryImport'), $('libraryImportFile'), $('libraryExportFile'),
+      $('libraryConfirmRestore'), $('libraryCancelRestore'), ...document.querySelectorAll('.subscription-entry button')];
     for (const control of controls) control.disabled = true;
     $('librarySavedSources').inert = $('libraryRepositories').inert = true;
     const selecting = route === '/sources/select';
@@ -268,14 +321,15 @@
     // Only lock the selector while the local configuration changes. A slow
     // upstream home page must remain interruptible by the next selection.
     try {
-      const config = await api(route, body);
+      const config = await api(route, { ...body, kind });
       renderConfig(config);
-      resetSourceView();
+      resetSourceView(kind);
       if (dialog.open) dialog.close();
+      if (route === '/sources/restore') toast((kind === 'live' ? '直播' : '点播') + '订阅已导入');
       if (state.mode === 'vod') loadHome();
       if (state.mode === 'live') loadChannels();
     } catch (error) {
-      $('librarySavedSource').value = state.config?.sourceId || '';
+      $('librarySavedSource').value = selectedSourceId() || '';
       feedback.classList.add('error');
       feedback.textContent = error.message;
       if (error.domain) feedback.append(window.MobileTVUI.errorActions(error.message, error));
@@ -292,35 +346,45 @@
       if (selecting) $('libraryView').inert = false;
       state.changingSubscription = false;
       for (const control of controls) control.disabled = false;
+      $('libraryExportFile').disabled = !savedSources().length;
       $('librarySavedSources').inert = $('libraryRepositories').inert = false;
     }
   }
 
-  function resetSourceView() {
+  function resetSourceView(kind) {
     begin();
-    state.channels = [];
-    state.category = state.keyword = state.verifyUrl = state.drawerSource = '';
-    state.filters = {};
-    resetSearchView();
-    $('librarySearch').value = $('libraryLiveSearch').value = $('librarySourceName').value = '';
-    $('libraryCategories').replaceChildren();
-    $('libraryFilters').hidden = $('libraryScheduleFilters').hidden = $('libraryPager').hidden = true;
-    $('libraryResults').replaceChildren();
-    $('libraryChannelList').replaceChildren();
+    $('librarySourceName').value = '';
+    if (kind === 'live') {
+      state.channels = [];
+      state.drawerSource = $('libraryLiveSearch').value = '';
+      state.liveFavorites = false;
+      $('libraryLiveFavorites').setAttribute('aria-pressed', 'false');
+      $('libraryChannelList').replaceChildren();
+    } else {
+      state.category = state.keyword = state.verifyUrl = '';
+      state.filters = {};
+      resetSearchView();
+      $('librarySearch').value = '';
+      $('libraryCategories').replaceChildren();
+      $('libraryFilters').hidden = $('libraryScheduleFilters').hidden = $('libraryPager').hidden = true;
+      $('libraryResults').replaceChildren();
+    }
     state.shelf = 'browse';
     renderShelf();
   }
 
   function renderSavedSources() {
     $('librarySavedSources').replaceChildren();
-    for (const source of state.config?.sources || []) {
+    const kind = sourceKind();
+    for (const source of savedSources(kind)) {
       const row = node('div', 'saved-source'), name = node('input', 'input-box'), meta = node('span', 'saved-source-url', source.url), actions = node('div', 'saved-source-actions');
+      row.classList.toggle('current', source.id === selectedSourceId(kind));
       name.value = source.name; name.maxLength = 80; name.setAttribute('aria-label', '订阅名称：' + source.name); meta.title = source.url;
-      const use = node('button', 'btn', source.id === state.config.sourceId ? '使用中' : '切换'), save = node('button', 'btn', '改名'), remove = node('button', 'text-button', '移除');
-      use.type = save.type = remove.type = 'button'; use.disabled = remove.disabled = source.id === state.config.sourceId;
+      const use = node('button', 'btn', source.id === selectedSourceId(kind) ? '使用中' : '切换'), save = node('button', 'btn', '改名'), remove = node('button', 'text-button', '移除');
+      use.type = save.type = remove.type = 'button'; use.disabled = remove.disabled = source.id === selectedSourceId(kind);
       use.addEventListener('click', () => switchSource(source.id));
-      save.addEventListener('click', async () => { try { renderConfig(await api('/sources/rename', { id: source.id, name: name.value })); $('librarySourceStatus').textContent = '名称已保存'; } catch (error) { $('librarySourceStatus').textContent = error.message; } });
-      remove.addEventListener('click', async () => { try { renderConfig(await api('/sources/remove', { id: source.id })); } catch (error) { $('librarySourceStatus').textContent = error.message; } });
+      save.addEventListener('click', async () => { try { renderConfig(await api('/sources/rename', { kind, id: source.id, name: name.value })); $('librarySourceStatus').textContent = '名称已保存'; } catch (error) { $('librarySourceStatus').textContent = error.message; } });
+      remove.addEventListener('click', async () => { try { renderConfig(await api('/sources/remove', { kind, id: source.id })); } catch (error) { $('librarySourceStatus').textContent = error.message; } });
       actions.append(use, save, remove); row.append(name, meta, actions); $('librarySavedSources').append(row);
     }
   }
@@ -331,13 +395,13 @@
     updateLiveResume();
   }
   function lastLiveChannel() {
-    return state.collection.history.find(item => item.kind === 'live' && item.sourceId === state.config?.sourceId &&
+    return state.collection.history.find(item => item.kind === 'live' && item.sourceId === state.config?.liveId && item.sourceKey === state.liveSource &&
       state.config?.lives.some(src => src.supported && src.key === item.sourceKey));
   }
   function updateLiveResume() {
     const last = lastLiveChannel();
     $('libraryLiveResume').hidden = !state.liveSource;
-    $('libraryLiveResume').textContent = last ? '继续观看 · ' + last.title : '进入电视模式';
+    $('libraryLiveResume').textContent = last ? '继续观看 · ' + last.title : '播放第一台';
   }
   function renderShelf() {
     $('libraryVod').hidden = state.mode !== 'vod' || state.shelf !== 'browse'; $('libraryLive').hidden = state.mode !== 'live' || state.shelf !== 'browse'; $('libraryCollection').hidden = state.shelf === 'browse';
@@ -360,7 +424,7 @@
     searchInput.placeholder = history ? '搜索片名、集数或频道' : '搜索收藏的影片或频道';
     searchInput.hidden = !list.length && !rawQuery;
     const filtered = terms.length ? list.filter(item => {
-      const source = state.config?.sources?.find(s => s.id === item.sourceId);
+      const source = savedSources(item.kind).find(s => s.id === item.sourceId);
       const site = state.config?.sites?.find(s => s.key === item.siteKey);
       const hay = [item.title, item.episode, item.lineName, item.group, site?.name, source?.name, item.kind === 'live' ? '直播' : ''].filter(Boolean).join(' ').toLowerCase();
       return terms.every(term => hay.includes(term));
@@ -380,7 +444,7 @@
       const card = node('article', 'collection-card'), open = node('button', 'collection-open'), body = node('div', 'collection-info'), picture = artworkUrl(item.picture), poster = node('div', 'collection-poster', item.kind === 'live' ? 'TV' : '▶');
       open.type = 'button'; open.title = item.title; open.dataset.collectionId = item.id;
       if (picture) { const image = node('img'); image.alt = ''; image.loading = 'lazy'; image.referrerPolicy = 'no-referrer'; image.src = picture; image.addEventListener('error', () => { poster.textContent = item.kind === 'live' ? 'TV' : '▶'; }); poster.replaceChildren(image); }
-      const source = state.config?.sources?.find(source => source.id === item.sourceId);
+      const source = savedSources(item.kind).find(source => source.id === item.sourceId);
       body.append(node('strong', '', item.title), node('span', '', [item.kind === 'live' ? '直播' : item.episode, source?.name || '订阅已移除'].filter(Boolean).join(' · ')));
       if (history && item.kind === 'vod') { body.append(node('small', '', item.duration > 0 && item.position >= item.duration - Math.min(20, item.duration * .05) ? '已看完 · 重新播放' : '看到 ' + timeLabel(item.position))); if (item.duration > 0) { const track = node('div', 'collection-progress'), fill = node('i'); fill.style.width = Math.min(100, 100 * item.position / item.duration) + '%'; track.append(fill); body.append(track); } }
       open.append(poster, body); open.disabled = !source; open.addEventListener('click', () => history || item.kind === 'live' ? resumeItem(item.id, !history, open) : openFavorite(item, open));
@@ -392,9 +456,10 @@
   }
   async function openFavorite(item, button) {
     const view = captureBrowseView(button);
+    view.playbackKind = 'vod';
     button.disabled = true;
     try {
-      if (item.sourceId !== state.config?.sourceId) { renderConfig(await api('/sources/select', { id: item.sourceId })); state.channels = []; state.drawerSource = ''; }
+      if (item.sourceId !== state.config?.sourceId) renderConfig(await api('/sources/select', { kind: 'vod', id: item.sourceId }));
       await showDetail(item.vodId, false, item.title, item.siteKey, view);
     } catch (error) { report(error); toast(error.message); }
     finally { button.disabled = false; }
@@ -404,6 +469,7 @@
     const view = captureBrowseView(button); if (state.playerVisible) state.returnView = view; else state.launchView = view;
     const item = state.collection[favorite ? 'favorites' : 'history'].find(entry => entry.id === id);
     view.playbackSource = item?.sourceId;
+    view.playbackKind = item?.kind;
     const result = await requestPlayback({
       button, title: [item?.title, item?.episode].filter(Boolean).join(' · ') || '继续观看',
       message: '正在读取播放地址', path: '/resume', body: { id, favorite },
@@ -411,7 +477,7 @@
     });
     if (!result) return;
     try {
-      if (result.playback.sourceId !== state.config?.sourceId) {
+      if (result.playback.sourceId !== selectedSourceId(result.playback.kind)) {
         const config = await api('/config');
         if (view !== state.returnView && view !== state.launchView) return;
         state.channels = []; state.drawerSource = ''; renderConfig(config);
@@ -419,7 +485,7 @@
       await refreshCollection();
     } catch (error) { report(error); }
   }
-  function isFavorite(selection) { return state.collection.favorites.some(item => item.sourceId === (selection.sourceId || state.config?.sourceId) && item.kind === selection.kind && (item.kind === 'live' ? item.sourceKey === selection.sourceKey && item.channelId === selection.channelId : item.siteKey === selection.siteKey && String(item.vodId) === String(selection.vodId))); }
+  function isFavorite(selection) { return state.collection.favorites.some(item => item.sourceId === (selection.sourceId || selectedSourceId(selection.kind)) && item.kind === selection.kind && (item.kind === 'live' ? item.sourceKey === selection.sourceKey && item.channelId === selection.channelId : item.siteKey === selection.siteKey && String(item.vodId) === String(selection.vodId))); }
   function updateFavoriteButtons() {
     const detail = { kind: 'vod', siteKey: state.detailSite || state.site, vodId: state.detail?.id };
     for (const [button, selection] of [[$('libraryDetailFavorite'), detail], [$('libraryPlayerFavorite'), currentPlayback()]]) if (selection) { const saved = isFavorite(selection); button.textContent = saved ? '★ 已收藏' : '☆ 收藏'; button.setAttribute('aria-pressed', String(saved)); }
@@ -1076,13 +1142,12 @@
   });
 
   async function enterTelevision() {
-    const epoch = state.request, sourceId = state.config?.sourceId;
+    const epoch = state.request, sourceId = state.config?.liveId;
     if (!state.config) return;
     await refreshCollection().catch(() => {});
     if (state.mode !== 'live' || state.playerVisible || state.shelf !== 'browse' ||
-        epoch !== state.request || state.config?.sourceId !== sourceId) return;
+        epoch !== state.request || state.config?.liveId !== sourceId) return;
     const last = lastLiveChannel();
-    if (last) state.liveSource = $('libraryLiveSource').value = last.sourceKey;
     const channels = await loadChannels();
     if (!channels?.length || state.playerVisible || state.mode !== 'live' || state.shelf !== 'browse') return;
     const channel = channels.find(c => c.id === last?.channelId) ||
@@ -1366,7 +1431,7 @@
   }
 
   function navigateTo(mode) {
-    setMode(mode, mode === 'live');
+    setMode(mode);
     $('libraryView').scrollTop = 0;
     browseViewport().scrollTop = 0;
     $(mode === 'cast' ? 'castTitle' : mode === 'music' ? 'musicTitle' : 'libraryTitle').focus({ preventScroll: true });
@@ -1399,11 +1464,81 @@
     if (document.activeElement === document.body && !state.playerVisible && state.mode !== 'cast') selector.focus({ preventScroll: true });
   });
   $('libraryManageSources').addEventListener('click', () => {
-    if (!state.changingSubscription) $('librarySourceStatus').textContent = '';
+    if (!state.changingSubscription) backupStatus('');
     $('librarySourcesDialog').showModal();
-    if (!state.config?.sources?.length) $('librarySourceUrl').focus();
+    if (!savedSources().length) $('librarySourceUrl').focus();
   });
   $('libraryCloseSources').addEventListener('click', () => $('librarySourcesDialog').close());
+  let pendingBackup;
+  const backupStatus = (message, error = false) => {
+    const feedback = $('librarySourceStatus');
+    feedback.textContent = message;
+    feedback.classList.toggle('error', error);
+    if (error) feedback.scrollIntoView({ block: 'nearest' });
+  };
+  function cancelRestore() {
+    pendingBackup = null;
+    $('libraryBackupPreview').hidden = true;
+    $('libraryBackupFile').value = '';
+  }
+  $('librarySourcesDialog').addEventListener('close', cancelRestore);
+  $('libraryImportFile').addEventListener('click', () => $('libraryBackupFile').click());
+  $('libraryBackupFile').addEventListener('change', async event => {
+    const file = event.target.files[0];
+    if (!file) return;
+    cancelRestore();
+    const kind = sourceKind();
+    const request = pendingBackup = { kind };
+    backupStatus('正在读取备份…');
+    try {
+      if (file.size > 16 * 1024 * 1024) throw new Error('请选择不超过 16 MiB 的 JSON 备份。');
+      const data = JSON.parse((await file.text()).replace(/^\uFEFF/, ''));
+      if (pendingBackup !== request) return;
+      if (data?.format !== 'MobileTV-subscriptions' || data.version !== 1 || !Array.isArray(data.sources) || !data.sources.length) {
+        throw new Error('请选择由 MobileTV 导出的订阅备份。');
+      }
+      if (data.kind !== kind) throw new Error(kind === 'live' ? '请选择直播备份。点播备份请在影视片库导入。' : '请选择点播备份。直播备份请在直播电视导入。');
+      const active = data.sources.find(item => item?.id === data.activeId);
+      if (!active) throw new Error('备份缺少当前订阅，请检查文件。');
+      request.file = data;
+      const label = kind === 'live' ? '直播' : '点播';
+      $('libraryBackupDetails').textContent = '将导入 ' + data.sources.length + ' 个' + label + '订阅，选中「' +
+        String(active.name || '').slice(0, 80) + '」。相同地址将更新，其他订阅会保留。';
+      backupStatus('');
+      $('libraryBackupPreview').hidden = false;
+      $('libraryCancelRestore').focus();
+    } catch (error) {
+      if (pendingBackup !== request) return;
+      cancelRestore();
+      backupStatus(error instanceof SyntaxError ? '文件不是有效的 JSON，请重新选择。' : error.message, true);
+    }
+  });
+  $('libraryCancelRestore').addEventListener('click', () => {
+    cancelRestore();
+    backupStatus('');
+    $('libraryImportFile').focus();
+  });
+  $('libraryConfirmRestore').addEventListener('click', () => {
+    if (pendingBackup?.kind === sourceKind() && pendingBackup.file) {
+      changeSubscription('/sources/restore', { file: pendingBackup.file }, '正在校验并导入订阅…');
+    }
+  });
+  $('libraryExportFile').addEventListener('click', async () => {
+    const kind = sourceKind(), button = $('libraryExportFile');
+    button.disabled = true;
+    backupStatus('正在生成备份…');
+    try {
+      const file = await api('/sources/export', { kind });
+      const blob = new Blob([JSON.stringify(file)], { type: 'application/json' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = 'MobileTV-' + (kind === 'live' ? '直播' : '点播') + '订阅-' + new Date().toISOString().slice(0, 10) + '.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+      backupStatus('已生成 ' + file.sources.length + ' 个订阅的备份，请查看下载列表。');
+    } catch (error) { backupStatus(error.message, true); }
+    finally { button.disabled = state.changingSubscription || !savedSources().length; }
+  });
   const retryCurrentView = () => {
     if (state.shelf !== 'browse') return refreshCollection().catch(report);
     if (state.mode === 'live') return loadChannels(true);
@@ -1679,7 +1814,12 @@
   $('libraryMatches').addEventListener('close',()=>{if($('libraryMatches').open)return;state.matchSearch?.controller.abort();state.matchSearch=null;$('libraryMatches').setAttribute('aria-busy','false');state.matchTrigger?.focus({preventScroll:true});});
   $('libraryDetail').addEventListener('close',()=>{if(!$('libraryDetail').open){if(state.episodeRequest?.inline)cancelEpisodeRequest();$('libraryDetailStatus').classList.remove('is-resolving');if(state.detailRequest!=null){if(state.detailRequest===state.request){state.fetching?.abort();state.request++;status('已取消读取选集');}state.detailRequest=null;detailLoading(false);}}});
   $('libraryDetailPicture').addEventListener('error', () => { $('libraryDetailPicture').hidden = true; });
-  $('libraryLiveSource').addEventListener('change', () => { state.liveSource = $('libraryLiveSource').value; loadChannels(); });
+  $('libraryLiveSource').addEventListener('change', () => {
+    state.liveSource = $('libraryLiveSource').value;
+    try { localStorage.setItem('mobiletv-live-list-' + state.config.liveId, state.liveSource); } catch {}
+    updateLiveResume();
+    loadChannels();
+  });
   $('libraryLiveGroup').addEventListener('change', () => { state.channelLimit = 300; renderChannels(); }); $('libraryLiveSearch').addEventListener('input', () => { state.channelLimit = 300; renderChannels(); });
   $('libraryMoreChannels').addEventListener('click', () => { state.channelLimit += 300; renderChannels(); });
   $('libraryPlayerPrevious').addEventListener('click', () => next(-1)); $('libraryPlayerNext').addEventListener('click', () => next(1));
