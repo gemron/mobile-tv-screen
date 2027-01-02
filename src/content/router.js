@@ -49,7 +49,7 @@ function createLibraryRouter(options) {
   router.get('/collection', task(() => library.collection.summary()));
   router.post('/favorites', task(req => library.favorite(req.body || {})));
   router.post('/collection/remove', task(req => library.collection.remove(req.body?.kind, req.body?.id, req.body?.clear === true)));
-  router.post('/resume', task(req => library.resume(req.body || {})));
+  router.post('/resume', cancelableTask((req, signal) => library.resume(req.body || {}, { signal })));
   router.get('/home', cancelableTask((req, signal) => library.home(req.query.site, req.query.refresh === '1', signal)));
   router.get('/list', cancelableTask((req, signal) => {
     let filters = {};
@@ -87,8 +87,9 @@ function createLibraryRouter(options) {
   router.get('/channels', cancelableTask(async (req, signal) => ({ channels: (await library.channels(req.query.source, req.query.refresh === '1', signal)).map(({ id, name, group, logo, urls }) => ({ id, name, group, logo, lines: urls.length })) })));
   router.get('/playback', task(() => ({ playback: library.playbackSummary() })));
   router.post('/play', cancelableTask((req, signal) => library.play(req.body || {}, { signal })));
+  router.post('/recover', cancelableTask((req, signal) => library.recover(req.body || {}, { signal })));
   router.post('/live/play', task(req => library.playLive(req.body || {})));
-  router.post('/next', task(req => library.next(req.body?.direction, req.body?.sessionId)));
+  router.post('/next', cancelableTask((req, signal) => library.next(req.body?.direction, req.body?.sessionId, { signal })));
   router.library = library;
   return router;
 }

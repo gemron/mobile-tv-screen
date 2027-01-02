@@ -73,16 +73,20 @@ class Library {
     } catch { /* A missing or invalid saved source does not stop casting. */ }
   }
 
-  apply(document, url, importedAt = Date.now()) {
+  apply(document, url, importedAt) {
+    this.activateConfig(this.prepareConfig(document, url, importedAt));
+  }
+
+  // History can point at a different subscription. Resolve against its own sites,
+  // parsers and channels without changing the visible library until playback commits.
+  prepareConfig(document, url, importedAt = Date.now()) {
     if (!document || typeof document !== 'object' || Array.isArray(document) || !['sites', 'lives', 'live', 'urls'].some(key => Array.isArray(document[key]))) throw failure('未找到点播站点、直播列表或配置仓');
-    this.config = { url, importedAt, document };
-    this.subtitles?.setSubscriptionToken(document.assrt);
-    this.adFilter?.setSubscription(document);
-    this.sites = (document.sites || []).filter(site => site && typeof site === 'object').slice(0, 300).map((site, index) => catalog.describeSite(site, url, index));
-    const seen = new Set(); this.sites = this.sites.filter(site => { if (seen.has(site.key)) return false; seen.add(site.key); return true; });
+    const config = { url, importedAt, document };
+    const candidates = (document.sites || []).filter(site => site && typeof site === 'object').slice(0, 300).map((site, index) => catalog.describeSite(site, url, index));
+    const seen = new Set(); const sites = candidates.filter(site => { if (seen.has(site.key)) return false; seen.add(site.key); return true; });
     const material = new SourceMaterial(document.spider, url);
     const materials = new Map([[String(document.spider || ''), material]]);
-    for (const site of this.sites) {
+    for (const site of sites) {
       site.browser = this.browser;
       const declaration = site.materialDeclaration || document.spider;
       if (!materials.has(declaration)) materials.set(declaration, new SourceMaterial(declaration, url));
@@ -95,7 +99,7 @@ class Library {
       if (override?.cookie) { site.headers.cookie = override.cookie; site.cookieOverride = true; }
       site.runtime = this.runtime?.scope(site.adapter || site.implementation, site.api);
     }
-    this.liveSources = (document.lives || document.live || []).filter(item => item && typeof item === 'object').slice(0, 200).map((item, index) => {
+    const liveSources = (document.lives || document.live || []).filter(item => item && typeof item === 'object').slice(0, 200).map((item, index) => {
       const source = { key: idFor(index + ':' + (item.name || item.url)), name: String(item.name || `直播源 ${index + 1}`), headers: cleanHeaders({ ...(item.header || item.headers || {}), ...(item.ua ? { 'user-agent': item.ua } : {}) }), channels: Array.isArray(item.channels) ? item.channels : null, supported: true };
       try {
         if (item.url) source.url = webUrl(item.url, url);
@@ -104,17 +108,24 @@ class Library {
       } catch (error) { source.supported = false; source.reason = error.message; }
       return source;
     });
-    this.parsers = (document.parses || []).slice(0, 100).flatMap((item, index) => {
+    const parsers = (document.parses || []).slice(0, 100).flatMap((item, index) => {
       try {
         const type=Number(item.type||0),supported=[0,1].includes(type);
         const parserUrl=item.url?webUrl(item.url,url):[0,4].includes(type)?'':webUrl(item.url);
         return [{key:String(index),name:String(item.name||`解析器 ${index+1}`),type,url:parserUrl,headers:cleanHeaders(item.ext?.header||item.header),flags:Array.isArray(item.ext?.flag)?item.ext.flag.map(String):[],supported,reason:supported?'':[2,3].includes(type)?'依赖 Android 扩展解析器，尚未移植':type===4?'聚合解析尚未实现':'未知解析器类型'}];
       } catch { return []; }
     });
-    this.repositories = (document.urls || []).slice(0, 100).flatMap(item => { try { return [{ name: String(item.name || item.url), url: webUrl(item.url, url) }]; } catch { return []; } });
+    const repositories = (document.urls || []).slice(0, 100).flatMap(item => { try { return [{ name: String(item.name || item.url), url: webUrl(item.url, url) }]; } catch { return []; } });
+    return { config, sites, liveSources, parsers, repositories };
+  }
+
+  activateConfig(prepared, keepController) {
+    Object.assign(this, prepared);
+    this.subtitles?.setSubscriptionToken(this.config.document.assrt);
+    this.adFilter?.setSubscription(this.config.document);
     this.invalidateCache(() => true, '配置已切换，请重新选择');
     this.generation++;
-    this.playController?.abort();
+    if (this.playController !== keepController) this.playController?.abort();
   }
 
   summary() {
@@ -126,15 +137,20 @@ class Library {
     fs.writeFileSync(this.file + '.tmp', JSON.stringify({ version: 2, activeId: this.sourceId, sources: this.sources }), { encoding: 'utf8', mode: 0o600 });
     fs.renameSync(this.file + '.tmp', this.file);
   }
-  selectSource(id) {
+  savedSource(id) {
     const source = this.sources.find(item => item.id === String(id));
     if (!source) throw failure('保存的地址不存在，请重新添加', 404);
+    return source;
+  }
+  selectSource(id, prepared, keepController) {
+    const source = this.savedSource(id);
     this.importController?.abort();
     if (this.sourceId !== source.id) {
       this.trackProgress(castState.getSnapshot()); this.collection.flush();
-      if (this.playbackSummary()) castState.stop('Library');
+      if (!prepared && this.playbackSummary()) castState.stop('Library');
       this.playback = null;
-      this.apply(source.document, source.baseUrl || source.url, source.importedAt); this.sourceId = source.id;
+      this.activateConfig(prepared || this.prepareConfig(source.document, source.baseUrl || source.url, source.importedAt), keepController);
+      this.sourceId = source.id;
       this.persistSources();
     }
     return this.summary();
@@ -207,8 +223,8 @@ class Library {
     return this.summary();
   }
 
-  site(key) {
-    const site = this.sites.find(value => value.key === String(key));
+  site(key, sites = this.sites) {
+    const site = sites.find(value => value.key === String(key));
     if (!site) throw failure('站点不存在，请重新导入配置', 404);
     if (!site.supported) throw failure(site.reason, 422);
     return site;
@@ -313,21 +329,22 @@ class Library {
     return require('./search').searchSources(this.sites, keyword, { ...options, isCurrent: () => generation === this.generation });
   }
 
-  async channels(key, refresh = false, signal) {
-    const source = this.liveSources.find(item => item.key === String(key));
+  async channels(key, refresh = false, signal, prepared) {
+    const source = (prepared || this).liveSources.find(item => item.key === String(key));
     if (!source) throw failure('直播源不存在', 404);
     if (!source.supported) throw failure(source.reason, 422);
     const cacheKey = 'live:' + key;
     if (refresh) this.invalidateCache(name => name === cacheKey);
-    return this.cached(cacheKey, CHANNEL_TTL, async upstream => {
-      const response = source.channels ? { text: JSON.stringify(source.channels), url: this.config.url } : await subscriptionResource(source.url, { headers: source.headers, signal: upstream }, this.fetchResource);
+    const load = async upstream => {
+      const response = source.channels ? { text: JSON.stringify(source.channels), url: (prepared || this).config.url } : await subscriptionResource(source.url, { headers: source.headers, signal: upstream }, this.fetchResource);
       const channels = parseLive(response.text, response.url, source.headers);
       if (!channels.length && /^#EXTM3U\b/i.test(response.text.trim()) && !/^#EXTINF:/mi.test(response.text)) {
         throw new Error('来源只返回了 M3U 列表头，没有频道。请稍后刷新或切换直播源。');
       }
       if (!channels.length) throw new Error('直播源未返回可识别频道，支持 M3U、TXT 和 JSON 分组列表');
       return channels;
-    }, false, signal);
+    };
+    return prepared ? load(signal) : this.cached(cacheKey, CHANNEL_TTL, load, false, signal);
   }
 
   playbackSummary() {
@@ -354,40 +371,73 @@ class Library {
     if (sourceId !== this.sourceId) throw failure('地址已切换，请重新收藏', 409);
     return this.collection.favorite(item, selection.saved);
   }
-  async resume({ id, favorite = false }) {
+  async resume({ id, favorite = false }, { signal } = {}) {
+    signal?.throwIfAborted();
     const item = this.collection.data[favorite ? 'favorites' : 'history'].find(item => item.id === id);
     if (!item) throw failure('记录不存在', 404);
-    this.selectSource(item.sourceId);
-    if (item.kind === 'live') return this.playLive({ sourceKey: item.sourceKey, channelId: item.channelId });
+    const source = this.savedSource(item.sourceId);
+    const prepared = source.id !== this.sourceId
+      ? this.prepareConfig(source.document, source.baseUrl || source.url, source.importedAt) : null;
+    const options = { signal, prepared, sourceId: source.id };
+    if (item.kind === 'live') return this.playLive({ sourceKey: item.sourceKey, channelId: item.channelId }, options);
     const finished = item.duration > 0 && item.position >= item.duration - Math.min(20, item.duration * .05);
-    let line = item.line || 0, index = item.index || 0;
-    if (!favorite && item.episode) {
-      const detail = await this.detail(item.siteKey, item.vodId);
-      if (item.lineName && detail.lines[line]?.name !== item.lineName) line = detail.lines.findIndex(group => group.name === item.lineName);
-      if (line < 0) throw failure('原播放线路已变化，请重新选择剧集', 409);
-      if (detail.lines[line]?.episodes[index]?.name !== item.episode) index = detail.lines[line]?.episodes.findIndex(episode => episode.name === item.episode) ?? -1;
-      if (index < 0) throw failure('原剧集已变化，请重新选择', 409);
-    }
-    return this.play({ siteKey: item.siteKey, vodId: item.vodId, line, index, parserKey: item.parserKey || '', quality: item.quality, resumePosition: favorite || finished ? 0 : item.position || 0 });
+    return this.play({
+      siteKey: item.siteKey, vodId: item.vodId, line: item.line || 0, index: item.index || 0,
+      parserKey: item.parserKey || '', quality: item.quality, resumePosition: favorite || finished ? 0 : item.position || 0,
+    }, { ...options, history: !favorite && item.episode ? item : null });
   }
 
-  async play({ siteKey, vodId, line = 0, index = 0, parserKey = '', quality, resumePosition = 0, sessionId, saveToDrive = false }, { signal } = {}) {
+  async recover({ sessionId, position, manual }, { signal } = {}) {
+    const previous = this.playback, state = castState.getSnapshot();
+    if (previous?.kind !== 'vod' || previous.sourceId !== this.sourceId || previous.sessionId !== sessionId ||
+        state.sessionId !== sessionId || state.protocol !== 'Library' || state.metadata?.isLive || state.output ||
+        !['PLAYING', 'PAUSED'].includes(state.status) || this.playController || !Number.isFinite(position) || position <= 0) {
+      throw failure('播放已变化，已取消恢复。', 409);
+    }
+    const stalled = previous.recoveryPosition != null && position < previous.recoveryPosition + 30;
+    if (manual !== true && (state.status !== 'PLAYING' || stalled)) {
+      throw failure('该位置仍无法继续播放，请重新加载或手动换线。', 409);
+    }
+    return this.play({ ...previous, resumePosition: Math.max(0, position - 5) },
+      { signal, recovery: { previous, position, status: state.status } });
+  }
+
+  async play({ siteKey, vodId, line = 0, index = 0, parserKey = '', quality, resumePosition = 0, sessionId, saveToDrive = false }, { signal, recovery, history, sourceId, prepared } = {}) {
     signal?.throwIfAborted();
-    if(sessionId!=null&&Number(sessionId)!==castState.getSnapshot().sessionId)throw failure('播放已切换，本次画质选择已取消',409);
+    const initial = castState.getSnapshot();
+    if (sessionId != null && (Number(sessionId) !== initial.sessionId || !initial.url)) throw failure('播放已切换，本次操作已取消', 409);
     this.playController?.abort();
-    const controller = this.playController = new AbortController(), generation = this.generation, cloudGeneration = this.cloudGeneration, previousSession = castState.getSnapshot().sessionId;
+    const controller = this.playController = new AbortController(), generation = this.generation, cloudGeneration = this.cloudGeneration;
     const abort = () => controller.abort(signal.reason);
     signal?.addEventListener('abort', abort, { once: true });
     let timeout = setTimeout(() => controller.abort(new DOMException('片源解析超时', 'TimeoutError')), this.playTimeoutMs).unref();
     const wait = promise => waitForRequest(promise, controller.signal);
     let cloudLease;
     try {
-    const site = this.site(siteKey);
+    const site = this.site(siteKey, prepared?.sites);
+    const parsers = prepared?.parsers || this.parsers;
     this.cloudPlayController=/^cloud-/.test(site.adapter||'')?controller:null;
-    const video = await wait(this.detail(siteKey, vodId, false, controller.signal));
+    // Refresh signed links embedded in ordinary episode lists. Refreshing cloud detail
+    // globally would invalidate the account generation and abort this same request.
+    const refresh = Boolean(recovery && !recovery.previous.isCloud && !site.cloudDetail);
+    const video = await wait(prepared
+      ? catalog.detail(site, vodId, controller.signal)
+      : this.detail(siteKey, vodId, refresh, controller.signal));
+    // Match the stored names after acquiring the same cancellation/timeout guard
+    // as ordinary playback. A late history lookup cannot override a newer click.
+    if (history) {
+      if (history.lineName && video.lines[line]?.name !== history.lineName) line = video.lines.findIndex(group => group.name === history.lineName);
+      if (line < 0) throw failure('原播放线路已变化，请重新选择剧集', 409);
+      if (video.lines[line]?.episodes[index]?.name !== history.episode) index = video.lines[line]?.episodes.findIndex(episode => episode.name === history.episode) ?? -1;
+      if (index < 0) throw failure('原剧集已变化，请重新选择', 409);
+    }
     const group = video.lines[Number(line)], episode = group?.episodes[Number(index)];
     if (!episode) throw failure('所选播放线路或剧集不存在');
     const isCloud = /^cloud-/.test(site.adapter || '') || episode.id.startsWith('cloud:');
+    if (recovery && (group.name !== recovery.previous.lineName || episode.name !== recovery.previous.episodes[index] ||
+        video.title !== recovery.previous.title || isCloud !== recovery.previous.isCloud)) {
+      throw failure('线路或剧集已变化，请重新选择。', 409);
+    }
     if (isCloud) this.cloudPlayController = controller;
     cloudLease=await wait(this.cloud.holdEpisode(episode.id,controller.signal));
     if(controller.signal.aborted||(isCloud&&cloudGeneration!==this.cloudGeneration))throw failure('网盘账号状态或播放选择已变化，请重新播放',409);
@@ -395,15 +445,15 @@ class Library {
     const saveAndResolve = async () => {
       if (!episode.id.startsWith('cloud:')) throw failure('此线路不支持保存到网盘');
       const media = await wait(this.cloud.saveShare(episode.id, { consent: true, signal: controller.signal }));
-      return wait(require('./playback').resolvePlayback(site, media, { parsers: this.parsers, parserKey, signal: controller.signal, flag: group.name, quality }));
+      return wait(require('./playback').resolvePlayback(site, media, { parsers, parserKey, signal: controller.signal, flag: group.name, quality }));
     };
     if (saveToDrive === true) {
       resolved = await saveAndResolve();
     } else {
       try {
-        resolved = await traceRedirects(() => wait(catalog.resolve(site, group, episode, this.parsers, parserKey, controller.signal, { quality })));
+        resolved = await traceRedirects(() => wait(catalog.resolve(site, group, episode, parsers, parserKey, controller.signal, { quality })));
       } catch (error) {
-        if (error.requiresSave && episode.id.startsWith('cloud:')) {
+        if (!recovery && error.requiresSave && episode.id.startsWith('cloud:')) {
           clearTimeout(timeout);
           timeout = setTimeout(() => controller.abort(new DOMException('片源解析超时', 'TimeoutError')), this.playTimeoutMs).unref();
           resolved = await saveAndResolve();
@@ -413,14 +463,30 @@ class Library {
       }
     }
     if(isCloud && cloudGeneration!==this.cloudGeneration)throw failure('网盘账号状态已变化，请重新播放',409);
-    if (controller.signal.aborted || generation !== this.generation || controller !== this.playController || previousSession !== castState.getSnapshot().sessionId) throw failure('已被新的播放操作替代', 409);
-    this.trackProgress(castState.getSnapshot());
+    const current = castState.getSnapshot();
+    if (controller.signal.aborted || generation !== this.generation || controller !== this.playController ||
+        initial.sessionId !== current.sessionId || (initial.url && !current.url)) {
+      throw failure('已被新的播放操作替代', 409);
+    }
+    if (recovery) {
+      // Stop clears the URL but retains the session id. Never reopen a stopped or replaced show.
+      if (!current.url || current.output || current.status !== recovery.status || this.playback !== recovery.previous) {
+        throw failure('播放已变化，已取消恢复。', 409);
+      }
+      if (resolved.quality !== quality || resolved.qualities?.[quality] !== recovery.previous.qualities?.[quality]) {
+        throw failure('原画质暂不可用，请手动选择画质。', 409);
+      }
+    }
+    if (prepared) {
+      this.selectSource(sourceId, prepared, controller);
+      this.storeCache('detail:' + JSON.stringify(siteKey) + ':' + vodId, 300000, video, isCloud || site.cloudDetail === true);
+    } else this.trackProgress(current);
     const redirects = [...redirectsOf(video), ...redirectsOf(resolved)];
     const state = castState.setMedia({ url: mediaHeaders.mediaUrl(resolved.url, resolved.headers, resolved.audioUrl, resolved.mimeType, resolved.playlistContext), protocol: 'Library', mediaType: /^audio\//.test(resolved.mimeType) || ['xs-web-Djuu', 'xs-search-QingtingFM'].includes(site.adapter) ? 'audio' : 'video', metadata: { title: video.title + ' · ' + episode.name, artist: site.name, artwork: video.picture, mimeType: resolved.mimeType, isLive: resolved.isLive, redirects }, clientName: '电脑独立点播', autoPlay: true,startPosition:Math.max(0,Math.min(604800,Number(resumePosition)||0)),startPositionUnit:'seconds' });
     if(cloudLease)this.cloud.cleanup.activate(cloudLease.key,cloudLease.fid,state.sessionId);
     this.subtitles?.setSources(state.sessionId, resolved.subtitles, site.api, resolved.url, resolved.headers);
     const entry = this.collection.record({ kind: 'vod', sourceId: this.sourceId, siteKey, vodId, title: video.title, picture: video.picture, episode: episode.name, lineName: group.name, line: Number(line), index: Number(index), parserKey, quality: resolved.quality, position: state.position, duration: 0 });
-    this.playback = { kind: 'vod', sourceId: this.sourceId, historyId: entry.id, siteKey, vodId, title: video.title, line: Number(line), index: Number(index), parserKey, qualities:resolved.qualities,quality:resolved.quality,episodes: group.episodes.map(item => item.name), sessionId: state.sessionId };
+    this.playback = { kind: 'vod', lineName: group.name, isCloud, recoveryPosition: recovery?.position, sourceId: this.sourceId, historyId: entry.id, siteKey, vodId, title: video.title, line: Number(line), index: Number(index), parserKey, qualities:resolved.qualities,quality:resolved.quality,episodes: group.episodes.map(item => item.name), sessionId: state.sessionId };
     return { state, playback: this.playbackSummary() };
     } catch (error) {
       if (controller.signal.reason?.name === 'TimeoutError' || !controller.signal.aborted && (error.name === 'AbortError' || error.name === 'TimeoutError' || error.code === 'ETIMEDOUT')) {
@@ -430,34 +496,57 @@ class Library {
         throw timeoutError;
       }
       throw error;
-    } finally { cloudLease?.release(); clearTimeout(timeout); signal?.removeEventListener('abort', abort); }
+    } finally {
+      if (this.playController === controller) this.playController = null;
+      cloudLease?.release();
+      clearTimeout(timeout);
+      signal?.removeEventListener('abort', abort);
+    }
   }
 
-  async playLive({ sourceKey, channelId, line = 0 }) {
+  async playLive({ sourceKey, channelId, line = 0 }, { signal, sourceId, prepared } = {}) {
+    signal?.throwIfAborted();
     this.playController?.abort();
-    const controller = this.playController = new AbortController(), generation = this.generation, previousSession = castState.getSnapshot().sessionId;
-    const channels = await this.channels(sourceKey, false, controller.signal), channel = channels.find(item => item.id === channelId), selected = channel?.urls[Number(line)];
+    const controller = this.playController = new AbortController(), generation = this.generation;
+    const initial = castState.getSnapshot();
+    const request = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    let channels;
+    try {
+      channels = await this.channels(sourceKey, false, request, prepared);
+      signal?.throwIfAborted();
+      const current = castState.getSnapshot();
+      if (generation !== this.generation || controller !== this.playController ||
+          initial.sessionId !== current.sessionId || (initial.url && !current.url)) {
+        throw failure('已被新的播放操作替代', 409);
+      }
+    } finally {
+      if (this.playController === controller) this.playController = null;
+    }
+    const channel = channels.find(item => item.id === channelId), selected = channel?.urls[Number(line)];
     if (!selected) throw failure('频道或播放线路不存在');
-    if (generation !== this.generation || controller !== this.playController || previousSession !== castState.getSnapshot().sessionId) throw failure('已被新的播放操作替代', 409);
-    this.trackProgress(castState.getSnapshot());
+    if (prepared) {
+      this.selectSource(sourceId, prepared);
+      this.storeCache('live:' + sourceKey, CHANNEL_TTL, channels);
+    } else this.trackProgress(castState.getSnapshot());
     const state = castState.setMedia({ url: mediaHeaders.mediaUrl(selected.url, selected.headers), protocol: 'Live', mediaType: 'video', metadata: { title: channel.name, artist: channel.group, artwork: channel.logo, mimeType: /^https?:/i.test(selected.url) ? catalog.mediaHint(selected.url) : '', isLive: true }, clientName: '电脑独立直播', autoPlay: true });
     const entry = this.collection.record({ kind: 'live', sourceId: this.sourceId, sourceKey, channelId, title: channel.name, picture: channel.logo, group: channel.group });
     this.playback = { kind: 'live', sourceId: this.sourceId, historyId: entry.id, title: channel.name, sourceKey, channelId, channelLine: Number(line), channels: channels.map(item => ({ id: item.id, name: item.name, group: item.group, lines: item.urls.length })), sessionId: state.sessionId };
     return { state, playback: this.playbackSummary() };
   }
 
-  async next(direction = 1, expectedSessionId) {
+  async next(direction = 1, expectedSessionId, { signal } = {}) {
+    signal?.throwIfAborted();
     const current = this.playback;
     if (!this.playbackSummary() || (expectedSessionId != null && Number(expectedSessionId) !== current.sessionId)) throw failure('当前播放已经切换', 409);
     const step = Number(direction) < 0 ? -1 : 1;
     if (current.kind === 'vod') {
       const index = current.index + step;
       if (index < 0 || index >= current.episodes.length) throw failure('已经到达剧集边界', 409);
-      return this.play({ ...current, index,quality:undefined });
+      return this.play({ ...current, index, quality: undefined }, { signal });
     }
     const index = current.channels.findIndex(item => item.id === current.channelId);
     const next = current.channels[(index + step + current.channels.length) % current.channels.length];
-    return this.playLive({ sourceKey: current.sourceKey, channelId: next.id });
+    return this.playLive({ sourceKey: current.sourceKey, channelId: next.id }, { signal });
   }
 
   close() { this.trackProgress(castState.getSnapshot()); this.collection.flush(); castState.off('stateChange',this.onCastChange); castState.off('progress',this.onProgress); castState.off('mediaEnded',this.onEnded); this.importController?.abort(); this.playController?.abort(); this.invalidateCache(() => true, '片库已关闭'); return Promise.allSettled([this.browser.close(),this.torrents.close(),this.cloud.cleanup.close()]); }

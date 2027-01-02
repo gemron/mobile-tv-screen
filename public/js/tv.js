@@ -41,6 +41,8 @@
     audioTitle: $('audioTitle'),
     audioArtist: $('audioArtist'),
     bufferingPill: $('bufferingPill'),
+    startupTitle: $('startupTitle'),
+    startupHint: $('startupHint'),
     retryStream: $('btnRetryStream'),
 
     hudTitle: $('hudTitle'),
@@ -118,7 +120,7 @@
   let lastFrameCount = 0;
   let lastDroppedCount = 0;
   let lastFrameTs = performance.now();
-  let autoplayMutedFallback = false;
+  let autoplayMutedFallback = null, streamEpoch = 0;
   let videoClockRequest = null;
   let lastClockSample = -Infinity;
   let lateVideoSamples = 0;
@@ -183,8 +185,14 @@
       els.lblCurrentTime.textContent = formatSec(target);
     }
     if (mpvActive && mpvApi) {
+      if (mpvState.interruption) {
+        cancelEpisodeRecovery();
+        els.retryStream.hidden = true;
+        els.bufferingPill.classList.remove('show', 'loading');
+      }
       const duration = playbackDuration();
       const clamped = duration > 0 ? Math.min(target, Math.max(0, duration - 0.05)) : target;
+      mpvState.eofCacheEnd = null;
       const wasEnded = mpvState.ended;
       mpvState.time = clamped;
       mpvState.ended = false;
@@ -324,28 +332,35 @@
     videoClockRequest = request;
   }
 
+  function clearMutedFallback() {
+    if (!autoplayMutedFallback) return;
+    autoplayMutedFallback.abort();
+    autoplayMutedFallback = null;
+    els.tvVideo.muted = Boolean(currentState?.muted);
+  }
+
   async function safePlay(video) {
+    const epoch = streamEpoch;
     try {
       await video.play();
     } catch (err) {
+      if (epoch !== streamEpoch) return;
       if (!video.muted && (err?.name === 'NotAllowedError' || String(err).includes('NotAllowedError'))) {
         if (currentState?.protocol === 'Music') {
           window.MobileTVMusic?.blocked(activeSessionId);
           postControl({ action: 'pause' });
           return;
         }
-        autoplayMutedFallback = true;
+        const fallback = autoplayMutedFallback = new AbortController();
         video.muted = true;
-        els.bufferingPill.classList.remove('loading');
-        els.bufferingPill.textContent = '已自动静音起播，点击画面任意位置恢复声音';
-        els.bufferingPill.classList.add('show');
+        // Keep showing connection progress until the muted attempt actually plays.
         const restoreAudio = () => {
-          autoplayMutedFallback = false;
-          video.muted = Boolean(currentState?.muted);
-          els.bufferingPill.classList.remove('show');
+          if (autoplayMutedFallback !== fallback) return;
+          clearMutedFallback();
+          if (!startup && els.retryStream.hidden) els.bufferingPill.classList.remove('show');
         };
-        document.addEventListener('pointerdown', restoreAudio, { once: true });
-        document.addEventListener('keydown', restoreAudio, { once: true });
+        document.addEventListener('pointerdown', restoreAudio, { once: true, signal: fallback.signal });
+        document.addEventListener('keydown', restoreAudio, { once: true, signal: fallback.signal });
         await video.play().catch(() => {});
       }
     }
@@ -395,6 +410,7 @@
 
   function reportVideoDecoderFailure(video) {
     video.pause();
+    endStartup();
     els.bufferingPill.classList.remove('loading');
     els.bufferingPill.textContent = '当前浏览器无法解码这路视频，请检查硬件加速或切换播放线路';
     els.bufferingPill.classList.add('show');
@@ -561,7 +577,54 @@
     attachVideoOrAudioStream(activeUrl, activeStreamMode, 0, live.attempt + 1);
   }
 
+  // A signed VOD URL can expire while mpv is still playing buffered frames.
+  // EOF then describes the end of the bytes received, not the end of the episode.
+  function interruptedEpisodePosition() {
+    if (currentState?.protocol !== 'Library' || currentState.metadata?.isLive || !mpvState.loaded ||
+        !window.MobileTVRecoverEpisode || mpvState.live || mpvSeekPending || isUserSeeking) return null;
+    const duration = playbackDuration();
+    const position = mpvState.time;
+    if (!Number.isFinite(duration) || duration <= 0 || position <= 0) return null;
+    // Some demuxers snap time-pos to the advertised duration on a short read.
+    const end = mpvState.eofCacheEnd;
+    const actual = end > 0 && position >= duration - 1 ? Math.min(end, position) : position;
+    return duration - actual > 5 ? actual : null;
+  }
+
+  function cancelEpisodeRecovery() {
+    mpvState.interruption?.controller?.abort();
+    mpvState.interruption = null;
+  }
+
+  async function recoverEpisode(position, manual = false) {
+    if (mpvState.interruption?.controller) return;
+    endStartup();
+    const sessionId = activeSessionId, controller = new AbortController();
+    const interruption = mpvState.interruption = { sessionId, position, controller };
+    mpvState.time = position;
+    mpvState.ended = false;
+    mpvState.buffering = true;
+    els.seekSlider.value = position;
+    els.lblCurrentTime.textContent = formatSec(position);
+    els.retryStream.hidden = true;
+    els.bufferingPill.textContent = '播放中断，正在从 ' + formatSec(position) + ' 附近恢复…';
+    els.bufferingPill.classList.add('show', 'loading');
+    sendTelemetry(true);
+    try {
+      if (!manual && currentState.status === 'PAUSED') throw new Error('播放已暂停');
+      await window.MobileTVRecoverEpisode(sessionId, position, manual, controller.signal);
+    } catch (error) {
+      if (controller.signal.aborted || mpvState.interruption !== interruption || activeSessionId !== sessionId) return;
+      interruption.controller = null;
+      mpvState.buffering = false;
+      sendTelemetry(true);
+      showStreamFailure({ message: '播放在 ' + formatSec(position) + ' 中断，已保留进度。请重新加载或手动换线。', domain: error.domain || mediaDomain(activeUrl) });
+    }
+  }
+
   function stopMpv() {
+    // The replacement state may arrive over WebSocket before the recovery HTTP reply.
+    if (mpvState.interruption?.sessionId === currentState?.sessionId || !currentState?.url) cancelEpisodeRecovery();
     mpvLoadSerial++;
     mpvSeekPending = null;
     const rootCls = document.documentElement?.classList;
@@ -577,10 +640,12 @@
     mpvApi.onEvent(msg => {
       if (msg.event === 'mpv-surface-ready') {
         document.documentElement?.classList?.toggle?.('mpv-surface-ready', Boolean(msg.ready && mpvActive && !currentState?.output));
-        if (msg.ready && mpvActive && !mpvState.buffering) els.bufferingPill.classList.remove('show', 'loading');
+        mpvState.surfaceReady = Boolean(msg.ready);
+        nativeFrameReady();
         return;
       }
       if (!mpvActive || currentState?.output) return;
+      if (mpvState.interruption) return;
       if (msg.event === 'property-change') {
         const { name, data } = msg;
         if (name === 'time-pos' && Number.isFinite(data)) {
@@ -636,9 +701,7 @@
           if (mpvState.buffering) {
             els.bufferingPill.textContent = '正在缓冲…';
             els.bufferingPill.classList.add('show', 'loading');
-          } else if (document.documentElement.classList.contains('mpv-surface-ready')) {
-            els.bufferingPill.classList.remove('show', 'loading');
-          }
+          } else nativeFrameReady();
         } else if (name === 'width' && Number(data) > 0) {
           mpvState.width = Number(data);
           updateVideoResolution();
@@ -647,6 +710,7 @@
           updateVideoResolution();
         } else if (name === 'track-list' && Array.isArray(data)) {
           mpvState.tracks = data;
+          if (startup && mpvState.started) nativeFrameReady();
           window.MobileTVTracks?.setMpvTracks?.(data);
           syncMpvTracks();
         } else if (name === 'demuxer-cache-duration' && Number.isFinite(data)) {
@@ -665,6 +729,7 @@
           const ranges = Array.isArray(data['seekable-ranges'])
             ? data['seekable-ranges'].filter(r => Number.isFinite(r?.start) && Number.isFinite(r?.end) && r.end > r.start).map(r => [Math.max(0, r.start), r.end])
             : [];
+          mpvState.eofCacheEnd = data.eof && Number.isFinite(data['cache-end']) ? data['cache-end'] : null;
           mpvState.cacheRanges = ranges;
           if (Number.isFinite(data['cache-duration'])) mpvState.cacheDuration = Math.max(0, data['cache-duration']);
           updateSeekBuffer();
@@ -682,6 +747,15 @@
             els.bufferingPill.classList.add('show', 'loading');
             return;
           }
+          if (data === true) {
+            // Old EOF notifications may still be queued while mpv replaces a file.
+            if (currentState?.protocol === 'Library' && !mpvState.loaded) return;
+            const interrupted = interruptedEpisodePosition();
+            if (interrupted !== null) {
+              recoverEpisode(interrupted);
+              return;
+            }
+          }
           mpvState.ended = data === true;
           if (mpvState.ended) {
             sendTelemetry(true);
@@ -690,18 +764,16 @@
           }
         }
       } else if (msg.event === 'playback-restart' || msg.event === 'file-loaded') {
+        mpvState.loaded = true;
+        if (startup) els.bufferingPill.textContent = '正在准备画面…';
         if (msg.event === 'playback-restart') {
+          mpvState.started = true;
           mpvSeekPending = null;
           mpvState.buffering = false;
-          if (document.documentElement.classList.contains('mpv-surface-ready')) {
-            els.bufferingPill.classList.remove('show', 'loading');
-          } else if (mpvState.tracks.some(track => track.type === 'audio') && !mpvState.tracks.some(track => track.type === 'video')) {
-            els.bufferingPill.classList.remove('loading');
-            els.bufferingPill.textContent = '当前片源只有音频';
-          }
+          nativeFrameReady();
         }
         if (pendingStartUnit === 'seconds' || pendingStartPos > 1) pendingStartPos = 0;
-        els.retryStream.hidden = true;
+        if (!startup) els.retryStream.hidden = true;
         window.MobileTVSkips?.onTimeUpdate?.();
         window.MobileTVSubtitles?.sync?.();
         sendTelemetry(true);
@@ -722,7 +794,55 @@
     });
   }
 
+  // Metadata can arrive seconds before a video frame. Keep one indication through
+  // connection, demuxing and the first displayable frame, scoped to this load.
+  let startup = null;
+  function beginStartup() {
+    if (currentState?.protocol !== 'Library' || currentState.mediaType !== 'video' || currentState.output) return;
+    const load = startup = { started: performance.now() };
+    els.playerStage.classList.add('is-starting');
+    els.startupTitle.textContent = currentState.metadata?.title || '准备播放';
+    els.startupTitle.hidden = false;
+    els.startupHint.hidden = true;
+    const tick = () => {
+      if (load !== startup) return;
+      const elapsed = Math.floor((performance.now() - load.started) / 1000);
+      if (elapsed >= 2) {
+        els.startupHint.hidden = false;
+        els.startupHint.textContent = '已等待 ' + elapsed + ' 秒' + (elapsed >= 8 ? ' · 可以重新加载或返回列表' : '');
+      }
+      if (elapsed >= 8) els.retryStream.hidden = false;
+      load.timer = setTimeout(tick, 1000);
+    };
+    tick();
+  }
+  function endStartup() {
+    if (!startup) return;
+    clearTimeout(startup.timer);
+    startup = null;
+    els.playerStage.classList.remove('is-starting');
+    els.startupTitle.hidden = els.startupHint.hidden = els.retryStream.hidden = true;
+    els.startupTitle.textContent = els.startupHint.textContent = '';
+    wakeHud();
+  }
+  function nativeFrameReady() {
+    if (!mpvActive || mpvState.buffering || mpvState.interruption || (startup && !mpvState.started)) return;
+    if (!mpvState.surfaceReady) {
+      if (mpvState.started && mpvState.tracks.some(track => track.type === 'audio') && !mpvState.tracks.some(track => track.type === 'video')) {
+        endStartup();
+        els.bufferingPill.classList.remove('loading');
+        els.bufferingPill.textContent = '当前片源只有音频';
+      }
+      return;
+    }
+    endStartup();
+    els.bufferingPill.classList.remove('show', 'loading');
+  }
+
   function destroyMediaEngines() {
+    streamEpoch++;
+    clearMutedFallback();
+    endStartup();
     resetVideoClock();
     isUserSeeking = false;
     stopMpv();
@@ -827,6 +947,7 @@
 
   function attachVideoOrAudioStream(rawUrl, mode, resumePosition = 0, liveAttempt = 0) {
     destroyMediaEngines();
+    beginStartup();
     const live = currentState?.metadata?.isLive;
     if (live) pendingStartPos = resumePosition = 0;
     if (pendingStartPos > 1 || pendingStartUnit === 'seconds') resumePosition ||= pendingStartPos;
@@ -855,7 +976,7 @@
       window.MobileTVSubtitles?.setTimeline(0);
       document.documentElement?.classList?.remove?.('mpv-surface-ready');
       document.documentElement?.classList?.add?.('mpv-active');
-      els.bufferingPill.textContent = liveAttempt ? `正在重连直播（${liveAttempt}/${LIVE_RETRIES}）…` : '正在加载视频…';
+      els.bufferingPill.textContent = liveAttempt ? `正在重连直播（${liveAttempt}/${LIVE_RETRIES}）…` : startup ? '正在连接片源…' : '正在加载视频…';
       els.bufferingPill.classList.add('show', 'loading');
       updateVideoResolution();
       mpvApi.setProperty('volume', Math.max(0, Math.min(100, Number(currentState?.volume ?? 80))));
@@ -893,7 +1014,7 @@
     const cleanPath = rawUrl.split('?')[0].toLowerCase();
     const video = els.tvVideo;
 
-    els.bufferingPill.textContent = '正在加载内容…';
+    els.bufferingPill.textContent = startup ? '正在连接片源…' : '正在加载内容…';
     els.bufferingPill.classList.add('show', 'loading');
 
     const mime = currentState?.metadata?.mimeType || '';
@@ -1094,6 +1215,8 @@
   }
 
   function showStreamFailure({ message, domain, redirects = [] }) {
+    clearMutedFallback();
+    endStartup();
     els.hlsTransfer.hidden = true;
     if (originalBufferTimer !== null) clearTimeout(originalBufferTimer);
     originalBufferTimer = null;
@@ -1110,6 +1233,10 @@
 
   els.retryStream.addEventListener('click', () => {
     if (!activeUrl || els.retryStream.hidden) return;
+    if (mpvActive && mpvState.interruption) {
+      recoverEpisode(mpvState.interruption.position, true);
+      return;
+    }
     mpvFailedSession = -1;
     wakeHud();
     if (currentState?.metadata?.isLive) pendingStartPos = 0;
@@ -1282,6 +1409,19 @@
             mpvState.live.lastActivity = mpvState.live.stableSince = performance.now();
             mpvState.live.probe = null;
           }
+          if (mpvState.interruption) {
+            const interrupted = mpvState.interruption;
+            if (snap.status === 'PLAYING') {
+              recoverEpisode(interrupted.position, true);
+              return;
+            }
+            if (snap.status === 'PAUSED' && interrupted.controller) {
+              interrupted.controller.abort();
+              interrupted.controller = null;
+              mpvState.buffering = false;
+              showStreamFailure({ message: '恢复已暂停，点击重新加载可继续播放。' });
+            }
+          }
           if (snap.status === 'PLAYING' && mpvState.ended) {
             mpvState.ended = false;
             mpvState.time = 0;
@@ -1294,6 +1434,7 @@
         } else if (snap.status === 'PAUSED') {
           resetVideoClock();
           els.tvVideo.pause();
+          showPausedFrame();
         }
       }
     }
@@ -1414,12 +1555,19 @@
       .replace(/"/g, '&quot;');
   }
 
+  let statusRequest = 0;
   async function refreshStatus() {
+    const request = ++statusRequest;
+    const atRequest = currentState;
     try {
       const res = await fetch('/api/status');
       const data = await res.json();
+      if (request !== statusRequest) return;
+      // The HTTP response also carries the QR code and network interfaces.
+      // Keep those, but never let a delayed IDLE snapshot unload newer WS media.
       updateDeviceUi(data);
-      if (data.state) applyState(data.state);
+      if (currentState !== atRequest) return;
+      if (data.state && !currentState) applyState(data.state);
       if (Array.isArray(data.logs)) {
         els.logBody.innerHTML = '';
         data.logs.forEach((l) => prependLog(l, true));
@@ -1450,6 +1598,7 @@
     lastTelemetrySentMs = now;
 
     const v = els.tvVideo;
+    const interrupted = mpvState.interruption && !mpvState.interruption.controller;
     ws.send(
       JSON.stringify({
         type: 'player-telemetry',
@@ -1464,7 +1613,7 @@
           // Loading metadata can report paused before autoplay completes.
           // A periodic time-pos message can arrive after a pause request.
           // Only promote an initial loading state from the native player.
-          status: mpvActive ? (mpvState.ended ? 'PAUSED' : !mpvState.paused && currentState.status === 'LOADING' ? 'PLAYING' : undefined)
+          status: mpvActive ? (mpvState.ended || interrupted ? 'PAUSED' : !mpvState.paused && currentState.status === 'LOADING' ? 'PLAYING' : undefined)
             : v.ended ? 'PAUSED' : v.paused ? undefined : 'PLAYING',
           ended: mpvActive ? Boolean(mpvState.ended) : Boolean(v.ended),
         },
@@ -1588,7 +1737,7 @@
     if (hudTimer) clearTimeout(hudTimer);
     if (currentState && !currentState.output && currentState.status === 'PLAYING') {
       hudTimer = setTimeout(() => {
-        if (!isUserSeeking && els.seekPreview.hidden && els.retryStream.hidden) els.playerStage.classList.add('hud-hidden');
+        if (!startup && !isUserSeeking && els.seekPreview.hidden && els.retryStream.hidden) els.playerStage.classList.add('hud-hidden');
       }, 3000);
     }
   }
@@ -1618,7 +1767,10 @@
       return;
     }
     updateVideoResolution();
-    if (!autoplayMutedFallback && originalBufferTimer === null) els.bufferingPill.classList.remove('show');
+    if (originalBufferTimer === null && (startup || !autoplayMutedFallback)) {
+      if (startup) els.bufferingPill.textContent = '正在准备画面…';
+      else els.bufferingPill.classList.remove('show');
+    }
     const dur = playbackDuration();
     if (pendingStartPos > 0 && Number.isFinite(dur) && dur > 0) {
       const position = pendingStartUnit !== 'seconds' && pendingStartPos <= 1 && dur > 1
@@ -1640,11 +1792,21 @@
   els.tvVideo.addEventListener('waiting', () => {
     if (mpvActive || currentState?.output) return;
     resetVideoClock();
-    if (!autoplayMutedFallback && els.retryStream.hidden) {
+    if (startup && (els.tvVideo.readyState < 1 || originalBufferTimer !== null)) return;
+    if ((startup || !autoplayMutedFallback) && els.retryStream.hidden) {
       els.bufferingPill.textContent = '正在缓冲…';
       els.bufferingPill.classList.add('show', 'loading');
     }
   });
+
+  function showPausedFrame() {
+    if (startup && !mpvActive && currentState?.status === 'PAUSED' && !els.tvVideo.seeking && els.tvVideo.readyState >= 2) {
+      endStartup();
+      els.bufferingPill.classList.remove('show', 'loading');
+    }
+  }
+  els.tvVideo.addEventListener('loadeddata', showPausedFrame);
+  els.tvVideo.addEventListener('seeked', showPausedFrame);
 
   els.tvVideo.addEventListener('canplay', () => {
     if (!currentState?.output) checkAudioClock(els.tvVideo);
@@ -1652,9 +1814,14 @@
 
   els.tvVideo.addEventListener('playing', () => {
     if (mpvActive || currentState?.output) return;
+    endStartup();
     hlsFailure = null;
     els.retryStream.hidden = true;
-    if (!autoplayMutedFallback) els.bufferingPill.classList.remove('show');
+    els.bufferingPill.classList.remove('loading');
+    if (autoplayMutedFallback) {
+      els.bufferingPill.textContent = '已自动静音起播，点击画面任意位置恢复声音';
+      els.bufferingPill.classList.add('show');
+    } else els.bufferingPill.classList.remove('show');
     sendTelemetry(true);
   });
 

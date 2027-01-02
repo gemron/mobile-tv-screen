@@ -30,9 +30,11 @@
     if(!introDone){introDone=true;if(settings.intro>0&&p<settings.intro-.25){automaticSeekUntil=Date.now()+3000;window.MobileTVPlaybackControl?.({action:'seek',position:settings.intro});window.MobileTVUI?.toast(`已跳过片头 ${settings.intro} 秒`);return;}}
     if(!endingDone&&settings.ending>0&&p>=d-settings.ending&&p<d){
       endingDone=true;const expected=session;
+      // Do not pause or auto-advance the old episode while the viewer is choosing another.
+      if (window.MobileTVLibraryView?.isSelectingEpisode?.()) return;
       let advanced=false;try{advanced=Boolean(await window.MobileTVLibrarySkipNext?.());}catch{}
       if(advanced){window.MobileTVUI?.toast('已跳过片尾，进入下一集');return;}
-      if(session===expected){window.MobileTVPlaybackControl?.({action:'pause'});window.MobileTVUI?.toast('已到达片尾跳过位置，播放已暂停');}
+      if(session===expected && !window.MobileTVLibraryView?.isSelectingEpisode?.()){window.MobileTVPlaybackControl?.({action:'pause'});window.MobileTVUI?.toast('已到达片尾跳过位置，播放已暂停');}
     }
   }
   form.addEventListener('submit',event=>{

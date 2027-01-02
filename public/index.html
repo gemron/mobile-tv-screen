@@ -185,9 +185,9 @@
     <div class="dialog-heading"><h2 id="libraryDetailTitle">影片详情</h2><div class="detail-heading-actions"><button type="button" class="btn" id="libraryDetailFavorite" aria-pressed="false" hidden>☆ 收藏</button><button class="icon-btn" id="libraryCloseDetail" aria-label="关闭影片详情"><svg class="icon"><use href="/icons.svg#close" /></svg></button></div></div>
     <div class="library-detail-intro"><img class="library-detail-picture" id="libraryDetailPicture" alt="影片海报" hidden /><div class="library-detail-info"><p id="libraryDetailInfo"></p><p class="library-detail-cast" id="libraryDetailCast"></p><p class="library-detail-description" id="libraryDetailDescription"></p></div></div>
     <div class="match-detail-teams" id="libraryMatchTeams" hidden></div>
-    <div class="library-detail-loading" id="libraryDetailLoading" role="status" aria-live="polite" hidden><span class="detail-spinner" aria-hidden="true"></span><strong>正在读取线路和选集…</strong><span>请稍候，也可以随时关闭</span></div>
+    <div class="library-detail-loading" id="libraryDetailLoading" role="status" aria-live="polite" hidden><span class="detail-spinner" aria-hidden="true"></span><strong>正在读取线路和选集…</strong><span id="libraryDetailWait" aria-hidden="true">可随时关闭并返回</span></div>
     <div class="library-line-row"><select class="library-select" id="libraryLines" aria-label="播放线路"></select><select class="library-select" id="libraryParser" aria-label="播放解析器"><option value="">自动 / 直链播放</option></select></div>
-    <p id="libraryDetailStatus" role="status" aria-live="polite"></p><div class="episode-grid" id="libraryEpisodes"></div>
+    <div class="episode-action"><p id="libraryDetailStatus" role="status" aria-live="polite"></p><span id="libraryEpisodeSummary" hidden></span></div><div class="episode-grid" id="libraryEpisodes"></div>
   </dialog>
   <dialog class="app-dialog" id="librarySettingsDialog" aria-labelledby="librarySettingsTitle">
     <div class="dialog-heading"><h2 id="librarySettingsTitle">站点设置</h2><button type="button" class="icon-btn" id="libraryCloseSettings" aria-label="关闭站点设置">×</button></div>
@@ -216,6 +216,16 @@
     </form>
   </dialog>
 
+  <aside id="libraryPlayNotice" class="play-notice" aria-label="播放请求" hidden>
+    <span class="detail-spinner" aria-hidden="true"></span>
+    <div class="play-notice-copy" role="status" aria-atomic="true">
+      <strong id="libraryPlayTarget"></strong>
+      <div><span id="libraryPlayMessage"></span><span class="play-elapsed" id="libraryPlayElapsed" aria-hidden="true"></span></div>
+    </div>
+    <button type="button" id="libraryPlayRetry" hidden>重试</button>
+    <button type="button" id="libraryPlayCancel" aria-keyshortcuts="Escape">取消</button>
+  </aside>
+
   <section class="player-stage" id="playerStage" tabindex="-1" aria-label="大屏播放器">
     <div class="player-window-drag" aria-hidden="true"></div>
     <aside class="live-channel-drawer" id="libraryChannelDrawer" aria-label="直播频道表" hidden>
@@ -234,7 +244,12 @@
       <div class="live-guide-foot"><button type="button" id="liveGuideBack" title="返回直播列表，选择直播源">返回选台</button><span><kbd>← →</kbd> 切换栏</span><span><kbd>↑ ↓</kbd> 选择</span><span><kbd>确定</kbd> 换台</span></div>
     </aside>
     <div class="live-channel-osd" id="libraryChannelOsd" role="status" hidden></div>
-    <div class="media-viewport" id="mediaViewport"><video id="tvVideo" playsinline preload="auto" crossorigin="anonymous"></video><video id="tvMirrorVideo" playsinline autoplay muted></video><img id="tvImage" alt="投屏图片" /><div class="audio-stage" id="audioStage"><div class="audio-disc"><svg class="icon"><use href="/icons.svg#volume" /></svg></div><h2 id="audioTitle">音频投屏中</h2><p id="audioArtist"></p></div><div class="playback-feedback"><span class="buffering-pill" id="bufferingPill" role="status">正在加载内容…</span><button type="button" class="btn" id="btnRetryStream" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>重新加载</button></div>
+    <div class="media-viewport" id="mediaViewport"><video id="tvVideo" playsinline preload="auto" crossorigin="anonymous"></video><video id="tvMirrorVideo" playsinline autoplay muted></video><img id="tvImage" alt="投屏图片" /><div class="audio-stage" id="audioStage"><div class="audio-disc"><svg class="icon"><use href="/icons.svg#volume" /></svg></div><h2 id="audioTitle">音频投屏中</h2><p id="audioArtist"></p></div><div class="playback-feedback">
+        <div class="startup-emblem" aria-hidden="true"><svg class="icon"><use href="/icons.svg#play" /></svg></div>
+        <strong id="startupTitle" hidden></strong>
+        <span class="buffering-pill" id="bufferingPill" role="status">正在加载内容…</span>
+        <span class="startup-hint" id="startupHint" hidden></span>
+        <button type="button" class="btn" id="btnRetryStream" hidden><svg class="icon" aria-hidden="true"><use href="/icons.svg#refresh" /></svg>重新加载</button></div>
       <div id="outputStage" hidden>
         <div class="output-emblem"><svg class="icon" aria-hidden="true"><use href="/icons.svg#cast" /></svg></div>
         <p id="outputStatus" role="status"></p>

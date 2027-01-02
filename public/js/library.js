@@ -35,7 +35,8 @@
   }
   async function restoreBrowseView(view, epoch) {
     const current = () => !state.playerVisible && state.viewEpoch === epoch;
-    const sourceChanged = state.config?.sourceId !== view.saved.config?.sourceId;
+    // A fast return may beat the config fetch for a cross-subscription resume.
+    const sourceChanged = (view.playbackSource || state.config?.sourceId) !== view.saved.config?.sourceId;
     if (sourceChanged && view.saved.config?.sourceId) {
       $('libraryView').inert = true;
       try {
@@ -68,7 +69,10 @@
     });
   }
   window.MobileTVLibraryView = {
+    isSelectingEpisode() { return Boolean(state.episodeRequest || $('libraryDetail').open); },
     setPlaybackActive(active) {
+      if (!active && state.playerVisible) cancelEpisodeRequest();
+      if (active && currentPlayback()) updateControls();
       if (active === state.playerVisible) return;
       state.playerVisible = active; const epoch = state.viewEpoch = (state.viewEpoch || 0) + 1;
       if (active) { state.returnView = state.launchView || ($('libraryDetail').open && state.detailView) || (state.config ? captureBrowseView() : null); state.launchView = null; }
@@ -396,11 +400,24 @@
     finally { button.disabled = false; }
   }
   async function resumeItem(id, favorite = false, button) {
+    cancelEpisodeRequest();
     const view = captureBrowseView(button); if (state.playerVisible) state.returnView = view; else state.launchView = view;
-    if (button) button.disabled = true; status('正在恢复播放…');
-    try { const result = await api('/resume', { id, favorite }); state.playback = result.playback; const config = await api('/config'); if (config.sourceId !== state.config?.sourceId) { state.channels = []; state.drawerSource = ''; renderConfig(config); } updateControls(); await refreshCollection(); }
-    catch (error) { state.launchView = null; report(error); toast(error.message); }
-    finally { if (button) button.disabled = false; }
+    const item = state.collection[favorite ? 'favorites' : 'history'].find(entry => entry.id === id);
+    view.playbackSource = item?.sourceId;
+    const result = await requestPlayback({
+      button, title: [item?.title, item?.episode].filter(Boolean).join(' · ') || '继续观看',
+      message: '正在读取播放地址', path: '/resume', body: { id, favorite },
+      retry: () => resumeItem(id, favorite, button),
+    });
+    if (!result) return;
+    try {
+      if (result.playback.sourceId !== state.config?.sourceId) {
+        const config = await api('/config');
+        if (view !== state.returnView && view !== state.launchView) return;
+        state.channels = []; state.drawerSource = ''; renderConfig(config);
+      }
+      await refreshCollection();
+    } catch (error) { report(error); }
   }
   function isFavorite(selection) { return state.collection.favorites.some(item => item.sourceId === (selection.sourceId || state.config?.sourceId) && item.kind === selection.kind && (item.kind === 'live' ? item.sourceKey === selection.sourceKey && item.channelId === selection.channelId : item.siteKey === selection.siteKey && String(item.vodId) === String(selection.vodId))); }
   function updateFavoriteButtons() {
@@ -754,6 +771,15 @@
   }
 
   function detailLoading(loading) {
+    clearInterval(state.detailWaitTimer);
+    if (loading) {
+      const start = performance.now();
+      $('libraryEpisodeSummary').hidden = true;
+      $('libraryDetailWait').textContent = '可随时关闭并返回';
+      state.detailWaitTimer = setInterval(() => {
+        $('libraryDetailWait').textContent = '已等待 ' + Math.floor((performance.now() - start) / 1000) + ' 秒 · 可随时关闭';
+      }, 1000);
+    }
     $('libraryDetail').classList.toggle('is-loading',loading);$('libraryDetail').setAttribute('aria-busy',String(loading));$('libraryDetailLoading').hidden=!loading;
     $('libraryLines').disabled=loading||!state.detail;$('libraryParser').disabled=loading;
   }
@@ -769,7 +795,9 @@
     try {
       const video = await api('/detail?' + new URLSearchParams({ site, id, ...(refresh ? {refresh:'1'} : {}) }), undefined, request.signal); if (request.id !== state.request) return;
       state.detail = video; state.line = 0; $('libraryDetailTitle').textContent = video.title; $('libraryDetailInfo').textContent = [video.year, video.area, video.category].filter(Boolean).join(' · ');
-      if(previousProvider)state.line=Math.max(0,video.lines.findIndex(line=>line.provider===previousProvider));
+      const playing = currentPlayback();
+      if (playing?.kind === 'vod' && playing.siteKey === site && playing.vodId === video.id && video.lines[playing.line]) state.line = playing.line;
+      if (previousProvider) state.line = Math.max(0, video.lines.findIndex(line => line.provider === previousProvider));
       $('libraryDetailDescription').textContent = video.description || '暂无简介'; $('libraryDetailCast').textContent = [video.director && '导演：' + video.director, video.actor && '主演：' + video.actor].filter(Boolean).join('　');
       const picture = artworkUrl(video.picture); $('libraryDetailPicture').hidden = !picture; $('libraryDetailPicture').referrerPolicy = 'no-referrer'; if (picture) $('libraryDetailPicture').src = picture;
       const isMatch=Boolean(video.schedule);$('libraryDetail').classList.toggle('is-match',isMatch);
@@ -830,6 +858,9 @@
     $('libraryDetailStatus').replaceChildren();
     $('libraryEpisodes').replaceChildren();
     const episodes = state.detail?.lines[state.line]?.episodes || [];
+    const summary = $('libraryEpisodeSummary');
+    summary.hidden = !episodes.length;
+    summary.textContent = state.detail?.schedule ? '选择线路' : '选集 · 共 ' + episodes.length + ' 集';
     $('libraryEpisodes').classList.toggle('has-file-names', episodes.some(episode => String(episode.name || '').length > 24));
     if (!episodes.length) {
       const line = state.detail?.lines[state.line];
@@ -843,62 +874,206 @@
         $('libraryEpisodes').append(button);
       } else $('libraryEpisodes').append(node('p', 'field-hint', '站点没有返回可选剧集')); return;
     }
+    const items = document.createDocumentFragment();
+    const playing = currentPlayback();
     for (let index = 0; index < episodes.length; index++) {
       const name = String(episodes[index].name || `第${index + 1}集`), button = node('button', 'episode-button');
       button.type = 'button'; button.title = name; button.setAttribute('aria-label', name);
       const code=/S\d{1,2}[\s._-]*E\d{1,3}/i.exec(name)?.[0]?.replace(/[\s._-]/g,'').toUpperCase();
       const number = node('span', 'episode-number', code || String(index + 1).padStart(2, '0')); number.setAttribute('aria-hidden', 'true');
       button.append(number, node('span', 'episode-label', name.replace(/[_\.](?=[^\d]|$)/g,' ')));
-      if (state.playback?.vodId === state.detail.id && state.playback?.line === state.line && state.playback?.index === index) { button.classList.add('active'); button.setAttribute('aria-current', 'true'); }
-      button.addEventListener('click', () => playEpisode(index, button)); $('libraryEpisodes').append(button);
+      if (playing?.siteKey === state.detailSite && playing?.vodId === state.detail.id && playing?.line === state.line && playing?.index === index) { button.classList.add('active'); button.setAttribute('aria-current', 'true'); }
+      button.dataset.episodeIndex = index;
+      items.append(button);
     }
+    const grid = $('libraryEpisodes');
+    grid.append(items);
+    const active = grid.querySelector('[aria-current]');
+    if (active) {
+      requestAnimationFrame(() => {
+        if (active.isConnected && $('libraryDetail').open) grid.scrollTop = active.offsetTop - grid.offsetTop - (grid.clientHeight - active.offsetHeight) / 2;
+      });
+    } else grid.scrollTop = 0;
     if (episodes.length === 1 && episodes[0].officialPage) officialPageButton($('libraryEpisodes'), episodes[0]);
   }
+  $('libraryEpisodes').addEventListener('click', event => {
+    const button = event.target.closest('button[data-episode-index]');
+    if (button && !button.disabled) playEpisode(Number(button.dataset.episodeIndex), button);
+  });
+
   async function playEpisode(index, button, saveToDrive=false) {
     cancelEpisodeRequest();
     const selection={siteKey:state.detailSite || state.site,vodId:state.detail?.id,line:state.line,index};
     const detail = state.detail, selected=()=>state.detailSite===selection.siteKey&&state.detail===detail&&state.line===selection.line&&$('libraryDetail').open;
     const episode = state.detail?.lines[state.line]?.episodes[index];
     if (episode?.id.startsWith('magnet:?')) { $('libraryDetail').close(); await showDetail(episode.id,false,'',selection.siteKey); return; }
-    const attempt = { controller: new AbortController(), button, started: Date.now() }; state.episodeRequest = attempt;
+    const playing = currentPlayback();
+    if (playing?.kind === 'vod' && state.playerVisible && !window.MobileTVPlayerState()?.output) {
+      const parserKey = $('libraryParser').value;
+      $('libraryDetail').close();
+      $('playerStage').focus({ preventScroll: true });
+      const result = await requestPlayback({
+        button, title: '正在切换 · ' + (episode.name || '第 ' + (index + 1) + ' 集'),
+        message: saveToDrive ? '正在转存本集' : '正在解析播放地址',
+        path: '/play', body: { ...selection, parserKey, saveToDrive, sessionId: playing.sessionId },
+        retry: () => { if (playing === currentPlayback()) playEpisode(index, button, saveToDrive); },
+        onDetailError: (error, message) => {
+          if (playing !== currentPlayback() || detail !== state.detail) return;
+          $('libraryDetail').showModal();
+          showEpisodeError(error, message, { detail, episode, index, selected, saveToDrive });
+        },
+      });
+      if (result) refreshCollection().catch(() => {});
+      return;
+    }
+    const elapsed = node('span', 'play-elapsed');
+    elapsed.setAttribute('aria-hidden', 'true');
+    const attempt = startEpisodeRequest(button, elapsed, true);
     const current = () => state.episodeRequest === attempt && selected();
-    button.disabled = true;
-    const panel=$('libraryDetailStatus'), spinner=node('span','detail-spinner'), text=node('span','',`正在解析播放地址… ${episode?.name || ''}`), cancel=node('button','btn','取消');
-    panel.classList.add('is-resolving'); panel.replaceChildren(spinner,text,cancel); cancel.type='button';
+    const panel = $('libraryDetailStatus'), spinner = node('span', 'detail-spinner');
+    const action = saveToDrive ? '正在转存' : state.playerVisible ? '正在切换' : '正在解析';
+    const text = node('span', 'episode-target', action + ' · ' + (episode.name || '播放地址'));
+    text.title = text.textContent;
+    const cancel = node('button', 'btn episode-cancel', '取消');
+    cancel.type = 'button';
+    spinner.setAttribute('aria-hidden', 'true');
+    panel.classList.add('is-resolving');
+    panel.replaceChildren(spinner, text, elapsed, cancel);
     if (episode.officialPage && detail.lines[state.line].episodes.length > 1) officialPageButton(panel, episode);
-    cancel.addEventListener('click',()=>{if(current()){cancelEpisodeRequest();panel.classList.remove('is-resolving');panel.textContent='已取消解析，可重新选择剧集。';}});
-    attempt.timer=setInterval(()=>{if(current())text.textContent=`正在解析播放地址… ${episode?.name || ''} · 已等待 ${Math.floor((Date.now()-attempt.started)/1000)} 秒`;},1000);
-    attempt.timeout=setTimeout(()=>{attempt.timedOut=true;attempt.controller.abort();},45000);
+    cancel.addEventListener('click', () => {
+      if (!current()) return;
+      cancelEpisodeRequest();
+      panel.replaceChildren();
+      if (button.isConnected) button.focus({ preventScroll: true });
+    });
     try {
       const result = await api('/play', { ...selection, parserKey: $('libraryParser').value,saveToDrive }, attempt.controller.signal);
       if(!current())return;
-      state.playback = result.playback; state.episodeRequest=null; panel.classList.remove('is-resolving'); $('libraryDetail').close();if($('libraryMatches').open)$('libraryMatches').close();panel.textContent = ''; updateControls(); refreshCollection().catch(() => {});
+      state.playback = result.playback; finishEpisodeRequest(attempt); $('libraryDetail').close();if($('libraryMatches').open)$('libraryMatches').close();panel.textContent = ''; updateControls(); refreshCollection().catch(() => {});
     }
     catch (error) {
       if(!current())return;
       const message = attempt.timedOut ? '解析等待超时，请重试或更换线路。' : error.message;
-      panel.classList.remove('is-resolving');
-      panel.textContent = message;
-      if(error.requiresSave){
-        const file=error.saveFile||{},size=file.size>0?'（约 '+(file.size/1024**3).toFixed(1)+' GiB）':'';
-        const temporary=file.cleanupMode&&file.cleanupMode!=='off',rule=({both:'播完／换集后或空间不足时自动清理',space:'空间不足时自动清理',playback:'播完／换集后自动清理'})[file.cleanupMode]||'文件保留在你的网盘中';
-        panel.append(node('span','field-hint','仅转存这一集到'+(temporary?'MobileTV 临时播放目录':'夸克网盘根目录')+'：'+(file.name||episode.name)+size+'。'+rule+'。'));
-        const save=node('button','btn btn-primary','保存这一集并播放');save.type='button';save.addEventListener('click',()=>{if(selected())playEpisode(index,save,true);});panel.append(save);
-      }
-      if (episode.officialPage) {
-        if (detail.lines[state.line].episodes.length > 1) officialPageButton(panel, episode);
-      } else if(error.verifyUrl)verificationButton(panel,error.verifyUrl,error.requiresSave?'打开官方分享页':'打开登录 / 验证页面');
-      if(error.capacityLimited){const clean=node('button','btn','清理转存并重试');clean.type='button';clean.addEventListener('click',async()=>{clean.disabled=true;try{const result=await api('/quark/cleanup',{});if(!selected())return;if(result.removed>0){toast(`已清理 ${result.removed} 集，正在重试`);playEpisode(index,clean,saveToDrive);}else toast(result.message||'没有可清理的转存剧集；正在播放的文件会保留。');}catch(e){toast(e.message);}finally{clean.disabled=false;}});panel.append(clean);}
-      if(!error.requiresSave){const retry=node('button','btn',detail.schedule?'重试线路':'重试本集');retry.type='button';retry.addEventListener('click',()=>{if(selected())playEpisode(index,retry,saveToDrive);});panel.append(retry);}
-      if(detail.schedule){const refresh=node('button','btn','刷新赛事线路');refresh.type='button';refresh.addEventListener('click',()=>{if(selected())showDetail(detail.id,true,detail.title);});panel.append(refresh);}
-      if (!error.requiresSave) panel.append(window.MobileTVUI.errorActions(message, error));
+      showEpisodeError(error, message, { detail, episode, index, selected, saveToDrive });
+    } finally { finishEpisodeRequest(attempt); }
+  }
+  function showEpisodeError(error, message, { detail, episode, index, selected, saveToDrive }) {
+    const panel = $('libraryDetailStatus');
+    panel.classList.remove('is-resolving');
+    panel.textContent = message;
+    if(error.requiresSave){
+      const file=error.saveFile||{},size=file.size>0?'（约 '+(file.size/1024**3).toFixed(1)+' GiB）':'';
+      const temporary=file.cleanupMode&&file.cleanupMode!=='off',rule=({both:'播完／换集后或空间不足时自动清理',space:'空间不足时自动清理',playback:'播完／换集后自动清理'})[file.cleanupMode]||'文件保留在你的网盘中';
+      panel.append(node('span','field-hint','仅转存这一集到'+(temporary?'MobileTV 临时播放目录':'夸克网盘根目录')+'：'+(file.name||episode.name)+size+'。'+rule+'。'));
+      const save=node('button','btn btn-primary','保存这一集并播放');save.type='button';save.addEventListener('click',()=>{if(selected())playEpisode(index,save,true);});panel.append(save);
     }
-    finally { clearInterval(attempt.timer);clearTimeout(attempt.timeout);if(state.episodeRequest===attempt)state.episodeRequest=null;if(state.episodeRequest?.button!==button)button.disabled=false; }
+    if (episode.officialPage) {
+      if (detail.lines[state.line].episodes.length > 1) officialPageButton(panel, episode);
+    } else if(error.verifyUrl)verificationButton(panel,error.verifyUrl,error.requiresSave?'打开官方分享页':'打开登录 / 验证页面');
+    if(error.capacityLimited){const clean=node('button','btn','清理转存并重试');clean.type='button';clean.addEventListener('click',async()=>{clean.disabled=true;try{const result=await api('/quark/cleanup',{});if(!selected())return;if(result.removed>0){toast(`已清理 ${result.removed} 集，正在重试`);playEpisode(index,clean,saveToDrive);}else toast(result.message||'没有可清理的转存剧集；正在播放的文件会保留。');}catch(e){toast(e.message);}finally{clean.disabled=false;}});panel.append(clean);}
+    if(!error.requiresSave){const retry=node('button','btn',detail.schedule?'重试线路':'重试本集');retry.type='button';retry.addEventListener('click',()=>{if(selected())playEpisode(index,retry,saveToDrive);});panel.append(retry);}
+    if(detail.schedule){const refresh=node('button','btn','刷新赛事线路');refresh.type='button';refresh.addEventListener('click',()=>{if(selected())showDetail(detail.id,true,detail.title);});panel.append(refresh);}
+    if (!error.requiresSave) panel.append(window.MobileTVUI.errorActions(message, error));
   }
+
+  // Only one episode selection may own the busy controls, timeout and cancel action.
+  function startEpisodeRequest(button, elapsed, inline = false) {
+    cancelEpisodeRequest();
+    const request = { button, inline, controller: new AbortController(), started: performance.now() };
+    state.episodeRequest = request;
+    button.setAttribute('aria-busy', 'true');
+    button.disabled = true;
+    elapsed.textContent = '';
+    request.timer = setInterval(() => {
+      const seconds = Math.floor((performance.now() - request.started) / 1000);
+      elapsed.textContent = seconds > 0 ? seconds + ' 秒' : '';
+    }, 1000);
+    request.timeout = setTimeout(() => {
+      request.timedOut = true;
+      request.controller.abort();
+    }, 45000);
+    return request;
+  }
+
+  function finishEpisodeRequest(request) {
+    if (state.episodeRequest !== request) return;
+    state.episodeRequest = null;
+    clearInterval(request.timer);
+    clearTimeout(request.timeout);
+    request.button.removeAttribute('aria-busy');
+    request.button.disabled = false;
+    if (request.inline) $('libraryDetailStatus').classList.remove('is-resolving');
+    else {
+      $('libraryPlayNotice').hidden = true;
+      updateControls();
+    }
+  }
+
   function cancelEpisodeRequest() {
-    const pending=state.episodeRequest;if(!pending)return;state.episodeRequest=null;
-    clearInterval(pending.timer);clearTimeout(pending.timeout);pending.controller.abort();pending.button.disabled=false;
+    const request = state.episodeRequest;
+    if (request) {
+      finishEpisodeRequest(request);
+      request.controller.abort();
+      if (!request.inline && !state.playerVisible) state.launchView = null;
+    }
+    dismissPlayNotice();
   }
+
+  function dismissPlayNotice() {
+    $('libraryPlayNotice').hidden = true;
+    $('libraryPlayRetry').onclick = null;
+  }
+
+  // History, transport controls and quality changes don't have an open detail dialog.
+  async function requestPlayback({ button, title, message, path, body, retry, onDetailError }) {
+    if (state.episodeRequest?.button === button) return;
+    const notice = $('libraryPlayNotice'), target = $('libraryPlayTarget');
+    const request = startEpisodeRequest(button, $('libraryPlayElapsed'));
+    target.title = target.textContent = title;
+    notice.classList.remove('is-error');
+    $('libraryPlayMessage').textContent = message;
+    $('libraryPlayRetry').hidden = true;
+    $('libraryPlayCancel').textContent = '取消';
+    notice.hidden = false;
+    try {
+      const result = await api(path, body, request.controller.signal);
+      if (state.episodeRequest !== request) return;
+      state.playback = result.playback;
+      finishEpisodeRequest(request);
+      return result;
+    } catch (error) {
+      if (state.episodeRequest !== request) return;
+      finishEpisodeRequest(request);
+      state.launchView = null;
+      const reason = request.timedOut ? '解析超时，请重试或更换线路。' : error.message;
+      if (onDetailError && (error.requiresSave || error.capacityLimited || error.verifyUrl)) {
+        onDetailError(error, reason);
+        return;
+      }
+      notice.classList.add('is-error');
+      target.title = target.textContent = '加载失败 · ' + title.replace(/^正在切换 · |^即将播放 · /, '');
+      $('libraryPlayMessage').textContent = reason;
+      $('libraryPlayElapsed').textContent = '';
+      $('libraryPlayCancel').textContent = '关闭';
+      const again = $('libraryPlayRetry');
+      again.hidden = false;
+      again.onclick = () => { dismissPlayNotice(); retry(); };
+      notice.hidden = false;
+    }
+  }
+
+  function cancelFromNotice() {
+    const button = state.episodeRequest?.button;
+    cancelEpisodeRequest();
+    (button?.getClientRects().length && !button.disabled ? button : $('playerStage')).focus({ preventScroll: true });
+  }
+  $('libraryPlayCancel').addEventListener('click', cancelFromNotice);
+  $('btnStopCast').addEventListener('click', cancelEpisodeRequest);
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || $('libraryPlayNotice').hidden || document.querySelector('dialog[open], #logDrawer.open, #playerOptions[open], #playerRate[open]')) return;
+    event.preventDefault();
+    cancelFromNotice();
+  });
 
   async function enterTelevision() {
     const epoch = state.request, sourceId = state.config?.sourceId;
@@ -1134,6 +1309,14 @@
 
   function currentPlayback() { const current = window.MobileTVPlayerState?.(); return current && state.playback?.sessionId === current.sessionId && ['Library', 'Live'].includes(current.protocol) && !['IDLE', 'STOPPED'].includes(current.status) ? state.playback : null; }
   window.MobileTVLibraryPlayback=currentPlayback;
+  window.MobileTVRecoverEpisode = async (sessionId, position, manual, signal) => {
+    const result = await api('/recover', { sessionId, position, manual }, signal);
+    const active = window.MobileTVPlayerState()?.sessionId;
+    if (active !== sessionId && active !== result.playback.sessionId) return;
+    state.playback = result.playback;
+    updateControls();
+    refreshCollection().catch(() => {});
+  };
   window.MobileTVLibrarySkipNext=async()=>{const current=currentPlayback();return current?.kind==='vod'&&current.index<current.episodes.length-1&&$('libraryAutoNext').checked&&!window.MobileTVPlayerState?.()?.metadata?.isLive?next(1,true):false;};
   function updateControls() {
     window.MobileTVSkips?.setState(window.MobileTVPlayerState?.());
@@ -1148,12 +1331,14 @@
     $('libraryPlayerTitle').textContent = vod ? `${playback.index + 1} / ${playback.episodes.length} 集` : playback.title;
     const liveEvent=vod&&Boolean(window.MobileTVPlayerState?.()?.metadata?.isLive),multiple=vod&&!liveEvent&&playback.episodes.length>1;
     for(const [id,name,key]of [['libraryPlayerPrevious',vod?'上一集':'上一台','P'],['libraryPlayerNext',vod?'下一集':'下一台','N']]){const button=$(id);button.hidden=vod&&!multiple;button.setAttribute('aria-label',name);button.title=`${name} (${key})`;}
-    $('libraryPlayerPrevious').disabled = vod && playback.index === 0; $('libraryPlayerNext').disabled = vod && playback.index >= playback.episodes.length - 1;
+    const busy = state.episodeRequest?.button;
+    $('libraryPlayerPrevious').disabled = busy === $('libraryPlayerPrevious') || (vod && playback.index === 0);
+    $('libraryPlayerNext').disabled = busy === $('libraryPlayerNext') || (vod && playback.index >= playback.episodes.length - 1);
     $('libraryChooseEpisode').hidden = !vod; $('libraryChooseEpisode').textContent=liveEvent?`线路 ${playback.index+1} / ${playback.episodes.length}`:multiple?`选集 ${playback.index+1} / ${playback.episodes.length}`:'播放线路'; $('libraryAutoNextLabel').hidden = !multiple;
     $('libraryChannelToggle').hidden = vod; updateFavoriteButtons();
     if (vod) $('libraryChannelDrawer').hidden = true;
     $('libraryQualityLabel').hidden = !vod || !playback.qualities || playback.qualities.length <= 1;
-    if(vod&&playback.qualities?.length){const signature=JSON.stringify(playback.qualities);if($('libraryQuality').dataset.choices!==signature){$('libraryQuality').replaceChildren(...playback.qualities.map((name,index)=>option(index,name)));$('libraryQuality').dataset.choices=signature;}$('libraryQuality').value=String(playback.quality||0);}
+    if(vod&&playback.qualities?.length){const signature=JSON.stringify(playback.qualities);if($('libraryQuality').dataset.choices!==signature){$('libraryQuality').replaceChildren(...playback.qualities.map((name,index)=>option(index,name)));$('libraryQuality').dataset.choices=signature;}if (busy !== $('libraryQuality')) $('libraryQuality').value=String(playback.quality||0);}
     const channel = !vod && playback.channels?.find(value => value.id === playback.channelId);
     $('librarySwitchLine').hidden = vod || !channel || channel.lines <= 1;
     if (channel?.lines > 1) $('librarySwitchLine').textContent = `换线 ${playback.channelLine + 1}/${channel.lines}`;
@@ -1161,6 +1346,21 @@
   async function next(direction, automatic = false) {
     clearTimeout(state.digitTimer); state.channelDigits = '';
     const playback = currentPlayback(); if (!playback) return;
+    if (playback.kind === 'vod') {
+      // An ending must never replace a selection the viewer is already making.
+      if (automatic && window.MobileTVLibraryView.isSelectingEpisode()) return false;
+      const index = playback.index + direction;
+      if (index < 0 || index >= playback.episodes.length) return false;
+      const episode = playback.episodes[index] || '第 ' + (index + 1) + ' 集';
+      const result = await requestPlayback({
+        button: $(direction > 0 ? 'libraryPlayerNext' : 'libraryPlayerPrevious'),
+        title: (automatic ? '即将播放' : '正在切换') + ' · ' + episode,
+        message: '正在解析播放地址', path: '/next', body: { direction, sessionId: playback.sessionId },
+        retry: () => { if (currentPlayback() === playback) next(direction); },
+      });
+      if (result) refreshCollection().catch(() => {});
+      return Boolean(result);
+    }
     try { const result = await api('/next', { direction, sessionId: playback.sessionId }); state.playback = result.playback; updateControls(); showChannelOsd(); renderDrawer(); refreshCollection().catch(() => {});return true; }
     catch (error) { if (!automatic || !/边界/.test(error.message)) toast(error.message, error); return false; }
   }
@@ -1477,27 +1677,23 @@
   $('libraryCloseDetail').addEventListener('click', () => $('libraryDetail').close()); $('libraryLines').addEventListener('change', () => { state.line = Number($('libraryLines').value); renderEpisodes(); });
   $('libraryCloseMatches').addEventListener('click',()=>$('libraryMatches').close());$('libraryMatchesCancel').addEventListener('click',stopMatches);$('libraryMatchesRetry').addEventListener('click',()=>{if(state.matchVideo)openMatches(state.matchVideo);});
   $('libraryMatches').addEventListener('close',()=>{if($('libraryMatches').open)return;state.matchSearch?.controller.abort();state.matchSearch=null;$('libraryMatches').setAttribute('aria-busy','false');state.matchTrigger?.focus({preventScroll:true});});
-  $('libraryDetail').addEventListener('close',()=>{if(!$('libraryDetail').open){cancelEpisodeRequest();$('libraryDetailStatus').classList.remove('is-resolving');if(state.detailRequest!=null){if(state.detailRequest===state.request){state.fetching?.abort();state.request++;status('已取消读取选集');}state.detailRequest=null;detailLoading(false);}}});
+  $('libraryDetail').addEventListener('close',()=>{if(!$('libraryDetail').open){if(state.episodeRequest?.inline)cancelEpisodeRequest();$('libraryDetailStatus').classList.remove('is-resolving');if(state.detailRequest!=null){if(state.detailRequest===state.request){state.fetching?.abort();state.request++;status('已取消读取选集');}state.detailRequest=null;detailLoading(false);}}});
   $('libraryDetailPicture').addEventListener('error', () => { $('libraryDetailPicture').hidden = true; });
   $('libraryLiveSource').addEventListener('change', () => { state.liveSource = $('libraryLiveSource').value; loadChannels(); });
   $('libraryLiveGroup').addEventListener('change', () => { state.channelLimit = 300; renderChannels(); }); $('libraryLiveSearch').addEventListener('input', () => { state.channelLimit = 300; renderChannels(); });
   $('libraryMoreChannels').addEventListener('click', () => { state.channelLimit += 300; renderChannels(); });
   $('libraryPlayerPrevious').addEventListener('click', () => next(-1)); $('libraryPlayerNext').addEventListener('click', () => next(1));
-  $('libraryQuality').addEventListener('change', async event => {
-    const current = currentPlayback();
-    if (!current || current.kind !== 'vod') return;
-    event.target.disabled = true;
-    try {
-      const result = await api('/play', { ...current, quality: Number(event.target.value),
-        resumePosition: window.MobileTVPlayerState()?.position || 0, sessionId: current.sessionId });
-      state.playback = result.playback;
-    } catch (error) {
-      toast(error.message, error);
-    } finally {
-      updateControls();
-      event.target.disabled = false;
-    }
-  });
+  function changeQuality(quality) {
+    const current = currentPlayback(), button = $('libraryQuality');
+    if (current?.kind !== 'vod') return;
+    button.value = String(quality);
+    return requestPlayback({
+      button, title: '正在切换 · ' + current.qualities[quality], message: '正在读取新画质',
+      path: '/play', body: { ...current, quality, resumePosition: window.MobileTVPlaybackPosition?.() || 0 },
+      retry: () => { if (currentPlayback() === current) changeQuality(quality); },
+    });
+  }
+  $('libraryQuality').addEventListener('change', event => changeQuality(Number(event.target.value)));
   $('libraryChooseEpisode').addEventListener('click', () => { const current = currentPlayback(); if (!current || current.kind !== 'vod') return; showDetail(current.vodId,false,current.title,current.siteKey); });
   $('librarySwitchLine').addEventListener('click', () => { const current = currentPlayback(); if (!current || current.kind !== 'live') return; const channel = current.channels.find(value => value.id === current.channelId); state.liveSource = current.sourceKey; playChannel(current.channelId, (current.channelLine + 1) % channel.lines); });
   try { $('libraryAutoNext').checked = localStorage.getItem('mobiletv-auto-next') !== 'off'; } catch {}

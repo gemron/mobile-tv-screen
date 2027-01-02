@@ -79,9 +79,10 @@ function createPlayer({ hls = false, mpv = null, remuxPlayer = null, now = () =>
     recoverMediaError() { this.recoveries++; }
     destroy() { this.destroyed = true; }
   }
+  const events = [];
   const context = vm.createContext({
-    document,
-    window: { addEventListener() {}, mobileTVMpv: mpv, mobileTVDoubleClickMs: doubleClickMs, ...(hls ? { Hls: FakeHls } : {}), ...(remuxPlayer ? { MobileTVRemuxPlayer: remuxPlayer } : {}) },
+    document, Event,
+    window: { addEventListener() {}, dispatchEvent(event) { events.push(event.type); }, mobileTVMpv: mpv, mobileTVDoubleClickMs: doubleClickMs, ...(hls ? { Hls: FakeHls } : {}), ...(remuxPlayer ? { MobileTVRemuxPlayer: remuxPlayer } : {}) },
     location: new URL(origin),
     URL,
     AbortController,
@@ -94,7 +95,7 @@ function createPlayer({ hls = false, mpv = null, remuxPlayer = null, now = () =>
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../public/js/tv.js'), 'utf8'), context);
   return {
-    elements,
+    elements, window: context.window, events,
     hlsSources,
     hlsInstances,
     sent,
@@ -403,6 +404,150 @@ const liveKeys = createPlayer();
 liveKeys.cast(phoneVideo, 'auto', 'video', { metadata: { isLive: true } });
 assert.equal(liveKeys.press('ArrowRight').prevented, false);
 assert.equal(liveKeys.sent.some(m => m.data?.action === 'seek'), false);
+
+async function testDelayedStatus() {
+  const pending = [];
+  const player = createPlayer({ fetch(url) {
+    if (url !== '/api/status') return new Promise(() => {});
+    const reply = Promise.withResolvers();
+    pending.push(state => reply.resolve({ json: async () => ({ state }) }));
+    return reply.promise;
+  } });
+  const stopped = { sessionId: 1, protocol: 'Library', status: 'IDLE', url: '' };
+  const load = (sessionId, status) => player.cast('/item-' + sessionId + '.mp4', 'auto', 'video', {
+    protocol: 'Library', sessionId, status,
+  });
+  load(1, 'PLAYING');
+  player.cast('', 'auto', 'video', stopped);
+  const video = load(2, 'PLAYING'), loads = video.loadCalls;
+  assert.equal(pending.length, 2);
+  pending[1](stopped);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.window.MobileTVPlayerState().sessionId, 2, 'A late stop refresh cannot undo the next episode');
+  assert.equal(video.loadCalls, loads);
+  load(2, 'PAUSED');
+  pending[0]({ ...stopped, sessionId: 2, status: 'PLAYING' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.window.MobileTVPlayerState().status, 'PAUSED', 'An old bootstrap response cannot undo pause');
+  console.log('PASS: late status requests do not replace playback or override user controls');
+}
+testDelayedStatus().catch(error => { console.error(error); process.exitCode = 1; });
+
+function testLibraryStartup() {
+  let clock = 0, notify;
+  const mpv = {
+    available: true, onEvent(fn) { notify = fn; }, stop() {}, setProperty() {}, command() {},
+    load: async () => ({ error: 'success' }),
+  };
+  const native = createPlayer({ mpv, now: () => clock });
+  const cast = (player, sessionId, status = 'PLAYING') => player.cast(originalUrl, 'auto', 'video', {
+    protocol: 'Library', metadata: { title: '片名 · ' + sessionId }, sessionId, status,
+  });
+  const title = native.elements.get('startupTitle'), retry = native.elements.get('btnRetryStream');
+  cast(native, 5);
+  notify({ event: 'file-loaded' });
+  notify({ event: 'mpv-surface-ready', ready: true });
+  notify({ event: 'property-change', name: 'paused-for-cache', data: false });
+  assert.equal(title.hidden, false, 'A window and container metadata are not decoded playback');
+  clock = 8001;
+  native.runTimers(1000);
+  assert.equal(retry.hidden, false, 'Offer retry when the first frame takes too long');
+  notify({ event: 'playback-restart' });
+  assert.equal(title.hidden, true);
+  assert.equal(retry.hidden, true);
+  cast(native, 6);
+  notify({ event: 'playback-restart' });
+  assert.equal(title.textContent, '片名 · 6', 'Still waiting for the native surface');
+  notify({ event: 'mpv-surface-ready', ready: true });
+  assert.equal(title.hidden, true);
+  clock += 9000;
+  native.runTimers(1000);
+  assert.equal(retry.hidden, true, 'Old wait timer must be gone');
+
+  cast(native, 11);
+  notify({ event: 'playback-restart' });
+  notify({ event: 'property-change', name: 'track-list', data: [{ type: 'audio', id: 1 }] });
+  assert.equal(title.hidden, true, 'A late audio-only track list has no video surface to wait for');
+  assert.match(native.elements.get('bufferingPill').textContent, /只有音频/);
+
+  const web = createPlayer({ now: () => clock });
+  const video = cast(web, 7);
+  video.listeners.loadedmetadata();
+  assert.equal(web.elements.get('startupTitle').hidden, false);
+  clock += 7700;
+  cast(web, 8);
+  clock += 1100;
+  web.runTimers(1000);
+  assert.equal(web.elements.get('startupTitle').textContent, '片名 · 8');
+  assert.equal(web.elements.get('btnRetryStream').hidden, true);
+  video.listeners.playing();
+  assert.equal(web.elements.get('startupTitle').hidden, true);
+  cast(web, 9, 'PAUSED');
+  video.readyState = 2;
+  video.listeners.loadeddata();
+  assert.equal(web.elements.get('startupTitle').hidden, true, 'A paused first frame needs no playing event');
+  cast(web, 10);
+  video.listeners.loadeddata();
+  cast(web, 10, 'PAUSED');
+  assert.equal(web.elements.get('startupTitle').hidden, true, 'Pausing while filling the reserve reveals an available frame');
+  cast(web, 11);
+  web.cast('', 'auto', 'video', { sessionId: 11, status: 'IDLE' });
+  clock += 9000;
+  web.runTimers(1000);
+  assert.equal(web.elements.get('startupHint').hidden, true, 'Stop clears the pending load timer');
+  console.log('PASS: Library first frame, slow-start retry and timer cleanup for native and browser playback');
+}
+testLibraryStartup();
+
+async function testShortEpisode() {
+  let notify;
+  const player = createPlayer({ mpv: {
+    available: true, onEvent(fn) { notify = fn; }, stop() {}, setProperty() {}, command() {},
+    load: async () => ({ error: 'success' }),
+  } });
+  const calls = [];
+  player.window.MobileTVRecoverEpisode = async (...args) => { calls.push(args); throw new Error('HTTP 403'); };
+  const load = sessionId => {
+    player.cast(originalUrl, 'auto', 'video', { sessionId, protocol: 'Library' });
+    notify({ event: 'file-loaded' });
+  };
+  const prop = (name, data) => notify({ event: 'property-change', name, data });
+  const telemetry = () => player.sent.filter(m => m.type === 'player-telemetry').at(-1).data;
+  load(3);
+  prop('duration', 3293);
+  prop('time-pos', 2831);
+  prop('eof-reached', true);
+  prop('eof-reached', true);
+  prop('time-pos', 3293);
+  assert.deepEqual(calls.map(args => args.slice(0,3)), [[3,2831,false]]);
+  assert.equal(telemetry().ended, false);
+  assert.equal(telemetry().position, 2831);
+  assert.ok(!player.events.includes('mobiletv-media-ended'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(telemetry().status, 'PAUSED');
+  assert.equal(player.elements.get('btnRetryStream').hidden, false);
+  player.elements.get('btnRetryStream').listeners.click();
+  assert.deepEqual(calls.at(-1).slice(0,3), [3,2831,true]);
+  player.seek(2000);
+  assert.equal(calls.at(-1)[3].aborted, true);
+  load(4);
+  prop('duration', 3293);
+  prop('demuxer-cache-state', { eof: true, 'cache-end': 2831 });
+  prop('time-pos', 3293);
+  prop('eof-reached', true);
+  assert.deepEqual(calls.at(-1).slice(0,3), [4,2831,false]);
+  load(5);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(player.elements.get('btnRetryStream').hidden, true, 'An older failure cannot cover the new video');
+  prop('duration', 3293);
+  prop('time-pos', 3292.8);
+  prop('eof-reached', true);
+  assert.equal(telemetry().ended, true);
+  assert.equal(player.events.filter(e=>e==='mobiletv-media-ended').length, 1);
+  assert.equal(calls.length,3);
+  console.log('PASS: interrupted native VOD retains progress, deduplicates recovery and never triggers auto-next');
+}
+testShortEpisode().catch(error => { console.error(error); process.exitCode = 1; });
 
 const nativeLoads = [], nativeCommands = [];
 let notifyMpv;

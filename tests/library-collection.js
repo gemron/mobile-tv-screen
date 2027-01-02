@@ -63,6 +63,16 @@ async function run() {
     assert.equal(restored.summary().sources.length, 2); assert.equal(restored.summary().sources.find(item => item.id === b).name, 'Renamed B');
     const saved = restored.collection.summary(); assert.equal(saved.favorites.length, 3); assert.equal(saved.history.length, 3); assert.ok(Math.abs(saved.history.find(item => item.id === entry.id).position - 73) < 1);
     assert.ok(!JSON.stringify(saved).includes('movieA.mp4'), 'History stores catalog selections rather than media links');
+    restored.selectSource(b);
+    const live = saved.history.find(item => item.kind === 'live');
+    const controller = new AbortController();
+    const abandoned = restored.resume({ id: live.id }, { signal: controller.signal });
+    controller.abort();
+    await assert.rejects(abandoned, { name: 'AbortError' });
+    assert.equal(restored.summary().sourceId, b, 'Cancelling a saved channel leaves the selected subscription alone');
+    const channelResult = await restored.resume({ id: live.id });
+    assert.equal(channelResult.playback.sourceId, a);
+    assert.equal(channelResult.playback.channelId, live.channelId);
     restored.selectSource(b); restored.removeSource(a);
     await assert.rejects(restored.resume({ id: entry.id }), /不存在/);
     restored.collection.remove('history', undefined, true); assert.equal(restored.collection.summary().history.length, 0); assert.equal(restored.collection.summary().favorites.length, 3);

@@ -10,7 +10,14 @@ const fs=require('fs'),path=require('path'),vm=require('vm'),assert=require('ass
  const emit=event=>element('tvVideo').listeners[event](),save=(intro,ending,enabled=true)=>{element('skipIntro').value=intro;element('skipEnding').value=ending;element('skipEnabled').checked=enabled;element('skipForm').listeners.submit({preventDefault(){}});};
  save(5,3);assert.equal(controls[0].action,'seek');assert.equal(controls[0].position,5);assert.equal(controls.length,1);await emit('timeupdate');assert.equal(controls.length,1,'Intro skips once even before the seek acknowledgment');
  clock+=4000;position=1;await emit('seeking');await emit('timeupdate');assert.equal(controls.length,1,'Manual rewind can watch the intro without repeated forced seeks');
- position=98;advance=true;await emit('timeupdate');await emit('timeupdate');assert.equal(attempts,1,'Outro advances only once');
+ position=98;advance=true;
+ window.MobileTVLibraryView={isSelectingEpisode:()=>true};
+ await emit('timeupdate');
+ assert.equal(attempts,0,'Skip ending cannot replace a manual episode selection');
+ assert.equal(controls.length,1,'Playback stays uninterrupted while a selection resolves');
+ delete window.MobileTVLibraryView;
+ position=75;await emit('seeking');
+ position=98;await emit('timeupdate');await emit('timeupdate');assert.equal(attempts,1,'Outro advances only once');
  state.sessionId=2;state.url='https://fixture.test/two.mp4';state.metadata.title='Episode two';window.MobileTVSkips.setState(state);assert.equal(element('skipIntro').value,5);assert.equal(element('skipEnding').value,3,'Skip settings follow the series rather than the episode title');
  position=98;advance=false;await emit('timeupdate');assert.equal(controls.at(-1).action,'pause','When auto-next is unavailable, outro pauses instead');
  const saved=storage.get('mobiletv-skip-settings-v1');save(98,3);assert.equal(storage.get('mobiletv-skip-settings-v1'),saved,'Invalid combined duration cannot replace the saved settings');

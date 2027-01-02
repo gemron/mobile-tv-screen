@@ -490,6 +490,72 @@ html:not(.mpv-active.mpv-surface-ready) .player-detail { display: none; }
   border-top-color: #aedbff;
   animation: detail-spin .85s linear infinite;
 }
+/* Native and web players share the same first-frame feedback. */
+.startup-emblem { display: none; }
+.player-stage.is-starting .media-viewport {
+  background: radial-gradient(ellipse at 50% 44%, #152641, #080f1e 58%, #050912 100%);
+}
+/* A paused first frame may already be bright while the reserve is filling. */
+.player-stage.is-starting #tvVideo { opacity: .18; }
+.player-stage.is-starting .playback-feedback:has(.loading.show) {
+  display: grid;
+  gap: 9px;
+  min-width: min(305px, 86vw);
+  max-width: min(86vw, 480px);
+  border: 0;
+  background: transparent;
+  color: #b9cde6;
+  font-size: 14px;
+  line-height: 1.45;
+  cursor: default;
+  animation: startup-in .18s ease-out both;
+}
+.player-stage.is-starting .playback-feedback:has(.loading.show)::before { display: none; }
+.is-starting .startup-emblem {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 56px;
+  height: 56px;
+  margin-bottom: 9px;
+  border-radius: 50%;
+  color: #b3dbff;
+  background: #579aff1f;
+  box-shadow: 0 0 35px #397fff21;
+}
+.startup-emblem .icon { width: 23px; height: 23px; margin-inline-start: 3px; }
+.startup-emblem::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: inherit;
+  border: 2px solid #89c9ff21;
+  border-top-color: #87bdff;
+  border-right-color: #87bdff9a;
+  animation: detail-spin .95s linear infinite;
+}
+#startupTitle {
+  color: #f5f8ff;
+  font-size: clamp(16px, 1.6vw, 22px);
+  font-weight: 600;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.startup-hint { color: #9eb6d5; font-size: 12px; font-variant-numeric: tabular-nums; }
+.is-starting #btnRetryStream { margin-top: 6px; }
+@keyframes startup-in { from { opacity: 0; } }
+@media (max-height: 500px) {
+  .is-starting .startup-emblem { display: none; }
+  .player-stage.is-starting .playback-feedback:has(.loading.show) { gap: 4px; padding-block: 4px; }
+  #startupTitle { -webkit-line-clamp: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .player-stage.is-starting .playback-feedback:has(.loading.show), .startup-emblem::after, .playback-feedback:has(.loading.show)::before { animation: none; }
+}
 #btnRetryStream { color: #0b2549; background: #d9edff; border-color: transparent; }
 #btnRetryStream:hover { background: #fff; }
 #btnRetryStream .icon { width: 16px; height: 16px; }
